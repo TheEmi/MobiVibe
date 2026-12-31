@@ -1,6 +1,6 @@
 import { createSignal, createStore, reconcile } from "solid-js";
 import { api, loadConnection, saveConnection, wsUrl, type Connection } from "./api.ts";
-import { notifyLocal, onNotificationAction, onNotificationOpen, platformKind, setBadge } from "./platform.ts";
+import { notifyLocal, onBackButton, onNotificationAction, onNotificationOpen, platformKind, setBadge } from "./platform.ts";
 import { applyEvents, emptyView, type SessionView } from "./transcript.ts";
 import {
   WS_PROTOCOL,
@@ -296,6 +296,12 @@ export function boot(): void {
   const conn = loadConnection();
   if (conn) connect(conn);
   void onNotificationOpen((sessionId) => openSessionView(sessionId));
+  void onBackButton(() => {
+    if (document.querySelector(".modal-bg")) return false; // dialogs close with their own button
+    if (!routeSession()) return false;
+    openSessionView(null);
+    return true;
+  });
   onNotificationAction((sessionId, actionId) => {
     const [kind, requestId, ...option] = actionId.split(":");
     if (kind === "perm" && requestId) answerPermission(sessionId, requestId, option.join(":"));

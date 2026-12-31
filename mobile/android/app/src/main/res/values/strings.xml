@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">MobiVibe</string>
+    <string name="title_activity_main">MobiVibe</string>
+    <string name="package_name">dev.mobivibe.app</string>
+    <string name="custom_url_scheme">dev.mobivibe.app</string>
+</resources>

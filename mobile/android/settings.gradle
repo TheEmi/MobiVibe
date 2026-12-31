@@ -1,0 +1,9 @@
+// Lets Gradle download the JDK 21 toolchain the Capacitor plugins need,
+// when the machine doesn't have one (it goes to ~/.gradle/jdks).
+plugins {
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+}
+
+include ':app'
+
+apply from: 'capacitor.settings.gradle'

@@ -83,6 +83,18 @@ export async function onNotificationOpen(open: (sessionId: string) => void): Pro
   }
 }
 
+/**
+ * Android's back button: `back` returns true if it went somewhere in the app;
+ * otherwise the app goes to the background, as Android users expect.
+ */
+export async function onBackButton(back: () => boolean): Promise<void> {
+  if (platformKind !== "native") return;
+  const { App } = await import("@capacitor/app");
+  await App.addListener("backButton", () => {
+    if (!back()) void App.minimizeApp();
+  });
+}
+
 /** Call `run` with the session and action id when a notification button is pressed (desktop). */
 export function onNotificationAction(run: (sessionId: string, actionId: string) => void): void {
   if (platformKind === "desktop") globalThis.tiny!.app.onNotificationAction(({ id, action }) => run(id, action));

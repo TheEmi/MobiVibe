@@ -1,0 +1,20 @@
+{
+  "name": "@mobivibe/mobile",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sync": "npm run build -w web && cap sync",
+    "open:android": "cap open android",
+    "build:android": "npm run sync && cd android && ./gradlew assembleDebug",
+    "run:android": "npm run sync && cap run android"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.2.1"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/app": "^9.0.3",
+    "@capacitor/core": "^9.2.1",
+    "@capacitor/local-notifications": "^9.0.1"
+  }
+}

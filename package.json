@@ -2,14 +2,22 @@
   "name": "mobivibe",
   "private": true,
   "type": "module",
-  "workspaces": ["gateway", "web"],
-  "engines": { "node": ">=24" },
+  "workspaces": [
+    "gateway",
+    "web",
+    "mobile"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "dev": "npm run dev -w gateway & npm run dev -w web; wait",
     "dev:gateway": "npm run dev -w gateway",
     "dev:web": "npm run dev -w web",
     "build": "npm run build -w web",
     "start": "npm run start -w gateway",
-    "typecheck": "npm run typecheck -w gateway && npm run typecheck -w web"
+    "typecheck": "npm run typecheck -w gateway && npm run typecheck -w web",
+    "build:desktop": "cd desktop && tinyjs build",
+    "build:android": "npm run build:android -w mobile"
   }
 }
