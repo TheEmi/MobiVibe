@@ -1,0 +1,144 @@
+// A fake ACP agent for developing and demoing the UI without a model or tokens.
+// It streams thinking and text, runs a fake read and an edit that asks for
+// permission, and keeps a plan. Enable it with MOBIVIBE_MOCK=1.
+import { randomUUID } from "node:crypto";
+import { Readable, Writable } from "node:stream";
+import { agent, methods, ndJsonStream, PROTOCOL_VERSION, type SessionUpdate } from "@agentclientprotocol/sdk";
+
+interface MockSession {
+  cwd: string;
+  title: string | null;
+  updatedAt: string;
+  history: SessionUpdate[];
+  abort: AbortController | null;
+}
+
+const sessions = new Map<string, MockSession>();
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const t = setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
+  });
+
+const app = agent({ name: "mock" })
+  .onRequest(methods.agent.initialize, () => ({
+    protocolVersion: PROTOCOL_VERSION,
+    agentInfo: { name: "mock", version: "0.1.0" },
+    agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } },
+    authMethods: [],
+  }))
+  .onRequest(methods.agent.session.new, ({ params }) => {
+    const sessionId = randomUUID();
+    sessions.set(sessionId, { cwd: params.cwd, title: null, updatedAt: new Date().toISOString(), history: [], abort: null });
+    return { sessionId };
+  })
+  .onRequest(methods.agent.session.list, ({ params }) => ({
+    sessions: [...sessions.entries()]
+      .filter(([, s]) => !params.cwd || s.cwd === params.cwd)
+      .map(([sessionId, s]) => ({ sessionId, cwd: s.cwd, title: s.title, updatedAt: s.updatedAt })),
+  }))
+  .onRequest(methods.agent.session.load, async ({ params, client }) => {
+    const session = sessions.get(params.sessionId);
+    if (!session) throw new Error("No such session");
+    for (const update of session.history) await client.notify(methods.client.session.update, { sessionId: params.sessionId, update });
+  })
+  .onNotification(methods.agent.session.cancel, ({ params }) => sessions.get(params.sessionId)?.abort?.abort())
+  .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
+    const { sessionId } = params;
+    const session = sessions.get(sessionId);
+    if (!session) throw new Error("No such session");
+    const abort = new AbortController();
+    session.abort = abort;
+    const signal = abort.signal;
+    const text = params.prompt.map((b) => (b.type === "text" ? b.text : "")).join("");
+    session.history.push({ sessionUpdate: "user_message_chunk", content: { type: "text", text } });
+
+    const emit = async (update: SessionUpdate) => {
+      session.history.push(update);
+      session.updatedAt = new Date().toISOString();
+      await client.notify(methods.client.session.update, { sessionId, update });
+    };
+    const stream = async (kind: "agent_message_chunk" | "agent_thought_chunk", message: string, delay = 25) => {
+      const messageId = randomUUID();
+      for (const word of message.split(/(?<= )/)) {
+        if (signal.aborted) return;
+        await emit({ sessionUpdate: kind, messageId, content: { type: "text", text: word } });
+        await sleep(delay, signal);
+      }
+    };
+    const stopped = () => (signal.aborted ? { stopReason: "cancelled" as const } : null);
+
+    if (!session.title) {
+      session.title = text.slice(0, 40);
+      await emit({ sessionUpdate: "session_info_update", title: session.title });
+    }
+    await stream("agent_thought_chunk", `The user asked: "${text}". I'll look at the project, then make a small change.`, 15);
+    await emit({
+      sessionUpdate: "plan",
+      entries: [
+        { content: "Read the README", priority: "high", status: "in_progress" },
+        { content: "Update the greeting", priority: "high", status: "pending" },
+        { content: "Summarize the change", priority: "low", status: "pending" },
+      ],
+    });
+    if (stopped()) return stopped()!;
+
+    const readId = randomUUID();
+    await emit({ sessionUpdate: "tool_call", toolCallId: readId, title: "Read README.md", kind: "read", status: "in_progress", locations: [{ path: `${session.cwd}/README.md` }] });
+    await sleep(500, signal);
+    await emit({ sessionUpdate: "tool_call_update", toolCallId: readId, status: "completed", content: [{ type: "content", content: { type: "text", text: "# Demo\n\nHello world.\n" } }] });
+
+    const editId = randomUUID();
+    const diff = {
+      type: "diff" as const,
+      path: `${session.cwd}/src/greet.ts`,
+      oldText: 'export function greet(name: string) {\n  return "Hello " + name;\n}\n',
+      newText: 'export function greet(name: string, excited = false) {\n  const text = `Hello, ${name}`;\n  return excited ? `${text}!` : text;\n}\n',
+    };
+    await emit({ sessionUpdate: "tool_call", toolCallId: editId, title: "Edit src/greet.ts", kind: "edit", status: "pending", content: [diff], locations: [{ path: diff.path }] });
+    await emit({
+      sessionUpdate: "plan",
+      entries: [
+        { content: "Read the README", priority: "high", status: "completed" },
+        { content: "Update the greeting", priority: "high", status: "in_progress" },
+        { content: "Summarize the change", priority: "low", status: "pending" },
+      ],
+    });
+
+    const permission = await client.request(methods.client.session.requestPermission, {
+      sessionId,
+      toolCall: { toolCallId: editId, title: "Edit src/greet.ts", kind: "edit" },
+      options: [
+        { optionId: "allow", name: "Allow", kind: "allow_once" },
+        { optionId: "always", name: "Always allow edits", kind: "allow_always" },
+        { optionId: "reject", name: "Reject", kind: "reject_once" },
+      ],
+    });
+    if (stopped()) return stopped()!;
+    const allowed = permission.outcome.outcome === "selected" && permission.outcome.optionId !== "reject";
+    await emit({ sessionUpdate: "tool_call_update", toolCallId: editId, status: allowed ? "completed" : "failed" });
+    await emit({
+      sessionUpdate: "plan",
+      entries: [
+        { content: "Read the README", priority: "high", status: "completed" },
+        { content: "Update the greeting", priority: "high", status: allowed ? "completed" : "pending" },
+        { content: "Summarize the change", priority: "low", status: "completed" },
+      ],
+    });
+    await emit({ sessionUpdate: "usage_update", used: 12_400 + session.history.length * 50, size: 200_000, cost: { amount: 0.03, currency: "USD" } });
+    await stream(
+      "agent_message_chunk",
+      allowed
+        ? "Done. I changed `greet` in **src/greet.ts**:\n\n- it now takes an optional `excited` flag\n- it uses a template string\n\n```ts\ngreet(\"Ada\", true) // \"Hello, Ada!\"\n```\n"
+        : "Okay, I left **src/greet.ts** unchanged. Tell me what you'd like instead.",
+    );
+    session.abort = null;
+    return stopped() ?? { stopReason: "end_turn" };
+  });
+
+app.connect(
+  ndJsonStream(
+    Writable.toWeb(process.stdout) as WritableStream<Uint8Array>,
+    Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>,
+  ),
+);

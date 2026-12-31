@@ -1,0 +1,19 @@
+{
+  "name": "@mobivibe/gateway",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/index.ts",
+    "dev": "node --watch src/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "^2.16.1",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "@types/ws": "^8",
+    "typescript": "^7.1.2"
+  }
+}

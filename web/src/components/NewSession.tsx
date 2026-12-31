@@ -1,0 +1,152 @@
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { api } from "../lib/api.ts";
+import { connection, openSessionView, showError, state } from "../lib/store.ts";
+import type { DirListing, SessionSummary } from "../../../shared/protocol.ts";
+
+export function NewSession(props: { onClose: () => void }) {
+  const available = createMemo(() => state.harnesses.filter((h) => h.available));
+  const [harnessId, setHarnessId] = createSignal(() => available()[0]?.id ?? "");
+  const [listing, setListing] = createSignal<DirListing | null>(null);
+  const [saved, setSaved] = createSignal<SessionSummary[]>([]);
+  const [busy, setBusy] = createSignal(false);
+  const [filter, setFilter] = createSignal("");
+
+  const visibleDirs = createMemo(() => {
+    const q = filter().toLowerCase();
+    return (listing()?.dirs ?? []).filter((d) => d.toLowerCase().includes(q));
+  });
+
+  async function loadSaved(harness: string, cwd: string) {
+    setSaved([]);
+    if (!harness || !state.harnesses.find((h) => h.id === harness)?.canList) return;
+    try {
+      const list = await api.savedSessions(connection(), harness, cwd);
+      // Only show the answer if the user is still looking at the same folder.
+      if (listing()?.path === cwd && harnessId() === harness) setSaved(list.filter((s) => s.cwd === cwd));
+    } catch {
+      // Listing saved sessions is optional; starting a new one still works.
+    }
+  }
+
+  async function go(path?: string) {
+    try {
+      const next = await api.dirs(connection(), path);
+      setListing(next);
+      setFilter("");
+      void loadSaved(harnessId(), next.path);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  onSettled(() => {
+    void go();
+  });
+
+  async function start() {
+    const cwd = listing()?.path;
+    if (!cwd || !harnessId()) return;
+    setBusy(true);
+    try {
+      const session = await api.createSession(connection(), { harnessId: harnessId(), cwd });
+      props.onClose();
+      openSessionView(session.sessionId);
+    } catch (error) {
+      showError(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resume(s: SessionSummary) {
+    setBusy(true);
+    try {
+      await api.openSession(connection(), { harnessId: s.harnessId, sessionId: s.sessionId, cwd: s.cwd });
+      props.onClose();
+      openSessionView(s.sessionId);
+    } catch (error) {
+      showError(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div class="modal-bg" onClick={(e) => e.target === e.currentTarget && props.onClose()}>
+      <div class="modal">
+        <header class="modal-head">
+          <h2>New session</h2>
+          <button class="icon-btn" aria-label="Close" onClick={() => props.onClose()}>
+            ✕
+          </button>
+        </header>
+
+        <label class="field">
+          <span>Harness</span>
+          <select
+            value={harnessId()}
+            onChange={(e) => {
+              setHarnessId(e.currentTarget.value);
+              const cwd = listing()?.path;
+              if (cwd) void loadSaved(e.currentTarget.value, cwd);
+            }}
+          >
+            <For each={available()}>{(h) => <option value={h.id}>{h.name}</option>}</For>
+          </select>
+        </label>
+
+        <div class="field">
+          <span>Project folder</span>
+          <div class="picker">
+            <div class="picker-path">
+              <button class="icon-btn" disabled={!listing()?.parent} onClick={() => go(listing()?.parent ?? undefined)}>
+                ↑
+              </button>
+              <code>
+                <bdi dir="ltr">{listing()?.path ?? "…"}</bdi>
+              </code>
+              <Show when={listing()?.isGitRepo}>
+                <span class="chip">git</span>
+              </Show>
+            </div>
+            <input
+              class="picker-filter"
+              placeholder="Filter folders"
+              value={filter()}
+              onInput={(e) => setFilter(e.currentTarget.value)}
+            />
+            <div class="picker-list">
+              <For each={visibleDirs()} fallback={<div class="empty small">No subfolders</div>}>
+                {(dir) => (
+                  <button class="picker-item" onClick={() => go(`${listing()!.path.replace(/\/$/, "")}/${dir}`)}>
+                    📁 {dir}
+                  </button>
+                )}
+              </For>
+            </div>
+          </div>
+        </div>
+
+        <button class="btn primary wide" disabled={busy() || !listing() || !harnessId()} onClick={start}>
+          {busy() ? "Starting…" : `Start in ${listing()?.path.split("/").pop() || "/"}`}
+        </button>
+
+        <Show when={saved().length > 0}>
+          <div class="field">
+            <span>Or resume a session in this folder</span>
+            <div class="saved-list">
+              <For each={saved()}>
+                {(s) => (
+                  <button class="picker-item" disabled={busy()} onClick={() => resume(s)}>
+                    <div>{s.title || s.sessionId.slice(0, 8)}</div>
+                    <div class="small muted">{s.updatedAt ? new Date(s.updatedAt).toLocaleString() : ""}</div>
+                  </button>
+                )}
+              </For>
+            </div>
+          </div>
+        </Show>
+      </div>
+    </div>
+  );
+}

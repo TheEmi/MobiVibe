@@ -1,0 +1,82 @@
+import type {
+  CreateSessionBody,
+  DirListing,
+  HarnessInfo,
+  OpenSessionBody,
+  SessionSummary,
+} from "../../../shared/protocol.ts";
+
+/** Where the gateway is and how to authenticate. */
+export interface Connection {
+  /** Gateway origin, e.g. https://box.tailnet.ts.net. Empty = the page's own origin. */
+  baseUrl: string;
+  token: string;
+}
+
+const STORAGE_KEY = "mobivibe.connection";
+
+/** Saved connection, or one from a `#token=` link (which is then saved and removed from the URL). */
+export function loadConnection(): Connection | null {
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const token = hash.get("token");
+  if (token) {
+    const conn = { baseUrl: hash.get("server") ?? "", token };
+    saveConnection(conn);
+    history.replaceState(null, "", location.pathname + location.search);
+    return conn;
+  }
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Connection) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveConnection(conn: Connection | null): void {
+  if (conn) localStorage.setItem(STORAGE_KEY, JSON.stringify(conn));
+  else localStorage.removeItem(STORAGE_KEY);
+}
+
+export function wsUrl(conn: Connection): string {
+  const base = new URL(conn.baseUrl || location.origin);
+  base.protocol = base.protocol === "https:" ? "wss:" : "ws:";
+  base.pathname = "/ws";
+  return base.toString();
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function call<T>(conn: Connection, path: string, body?: unknown): Promise<T> {
+  const response = await fetch(conn.baseUrl.replace(/\/$/, "") + path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: {
+      Authorization: `Bearer ${conn.token}`,
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = (await response.json().catch(() => ({}))) as { error?: string };
+  if (!response.ok) throw new ApiError(response.status, data.error ?? `HTTP ${response.status}`);
+  return data as T;
+}
+
+export const api = {
+  harnesses: (c: Connection) => call<HarnessInfo[]>(c, "/api/harnesses"),
+  sessions: (c: Connection) => call<SessionSummary[]>(c, "/api/sessions"),
+  savedSessions: (c: Connection, harnessId: string, cwd?: string) =>
+    call<SessionSummary[]>(
+      c,
+      `/api/sessions/saved?harness=${encodeURIComponent(harnessId)}${cwd ? `&cwd=${encodeURIComponent(cwd)}` : ""}`,
+    ),
+  createSession: (c: Connection, body: CreateSessionBody) => call<SessionSummary>(c, "/api/sessions", body),
+  openSession: (c: Connection, body: OpenSessionBody) => call<SessionSummary>(c, "/api/sessions/open", body),
+  dirs: (c: Connection, path?: string) =>
+    call<DirListing>(c, `/api/dirs${path ? `?path=${encodeURIComponent(path)}` : ""}`),
+};

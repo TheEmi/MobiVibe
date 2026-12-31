@@ -1,0 +1,10 @@
+{
+  "name": "MobiVibe",
+  "short_name": "MobiVibe",
+  "description": "Vibe code with agents running on your server",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f1115",
+  "theme_color": "#0f1115",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}
