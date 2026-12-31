@@ -1,0 +1,19 @@
+{
+  "$schema": "https://tinyjs.app/schema/tinyjs.schema.json",
+  "name": "mobivibe",
+  "title": "MobiVibe",
+  "size": "1200x800",
+  "id": "dev.mobivibe.desktop",
+  "version": "0.1.0",
+  "minTinyjsVersion": "0.87.1",
+  "backend": "backend/main.ts",
+  "pageOrigin": "app",
+  "popups": "external",
+  "downloads": "ask",
+  "frontend": {
+    "build": "cd ../web && npm run build:desktop",
+    "dist": "web-dist",
+    "dev": "cd ../web && npm run dev:desktop",
+    "devUrl": "http://127.0.0.1:5174"
+  }
+}
