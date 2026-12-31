@@ -1,10 +1,19 @@
 // Turns a session's event log into a transcript the UI can render.
 // Pure functions over plain objects: the store calls them on its draft.
-import type { ContentBlock, PlanEntry, ToolCallContent, ToolCallLocation, ToolKind } from "@agentclientprotocol/sdk";
+import { reconcile } from "solid-js";
+import type {
+  ContentBlock,
+  PlanEntry,
+  SessionConfigOption,
+  SessionModeState,
+  ToolCallContent,
+  ToolCallLocation,
+  ToolKind,
+} from "@agentclientprotocol/sdk";
 import type { GatewayEvent, PermissionOption, SeqEvent } from "../../../shared/protocol.ts";
 
 export type Item =
-  | { kind: "user"; text: string }
+  | { kind: "user"; text: string; attachments: string[] }
   | { kind: "agent"; text: string; messageId: string | null }
   | { kind: "thought"; text: string; messageId: string | null }
   | {
@@ -33,12 +42,15 @@ export interface SessionView {
   plan: PlanEntry[];
   usage: { used: number; size: number; cost: string | null } | null;
   commands: { name: string; description: string }[];
+  /** Model, thinking level and other settings the harness offers. */
+  configOptions: SessionConfigOption[];
+  modes: SessionModeState | null;
   /** Highest event seq applied. */
   lastSeq: number;
 }
 
 export function emptyView(): SessionView {
-  return { items: [], plan: [], usage: null, commands: [], lastSeq: 0 };
+  return { items: [], plan: [], usage: null, commands: [], configOptions: [], modes: null, lastSeq: 0 };
 }
 
 export function applyEvents(view: SessionView, events: SeqEvent[], reset: boolean): void {
@@ -61,7 +73,18 @@ function applyEvent(view: SessionView, event: GatewayEvent): void {
 
   switch (event.kind) {
     case "prompt":
-      items.push({ kind: "user", text: event.text });
+      items.push({ kind: "user", text: event.text, attachments: event.attachments ?? [] });
+      return;
+
+    case "config":
+      // Merge rather than replace, so unchanged options keep their identity and rows.
+      reconcile(event.configOptions, "id")(view.configOptions);
+      if (view.modes && event.modes) {
+        view.modes.currentModeId = event.modes.currentModeId;
+        reconcile(event.modes.availableModes, "id")(view.modes.availableModes);
+      } else {
+        view.modes = event.modes;
+      }
       return;
 
     case "turn_end":
@@ -97,7 +120,7 @@ function applyEvent(view: SessionView, event: GatewayEvent): void {
     case "user_message_chunk": {
       const text = blockText(update.content);
       if (last?.kind === "user") last.text += text;
-      else items.push({ kind: "user", text });
+      else items.push({ kind: "user", text, attachments: [] });
       return;
     }
 

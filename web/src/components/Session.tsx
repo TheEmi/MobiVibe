@@ -1,0 +1,183 @@
+import { createEffect, createMemo, createSignal, For, lazy, Match, Show, Switch } from "solid-js";
+import type { SessionConfigOption, SessionConfigSelectOption } from "@agentclientprotocol/sdk";
+import { follow, openSessionView, setConfigOption, setMode, state } from "../lib/store.ts";
+import { basename } from "../lib/util.ts";
+import { ChatPanel } from "./ChatPanel.tsx";
+import { FilesPanel } from "./FilesPanel.tsx";
+import { GitPanel } from "./GitPanel.tsx";
+
+// xterm.js is the biggest dependency: load it only when a terminal is opened.
+const TerminalPanel = lazy(() => import("./TerminalPanel.tsx"));
+
+type Tab = "chat" | "files" | "git" | "terminal";
+const TABS: { id: Tab; label: string }[] = [
+  { id: "chat", label: "Chat" },
+  { id: "files", label: "Files" },
+  { id: "git", label: "Git" },
+  { id: "terminal", label: "Terminal" },
+];
+
+export function Session(props: { sessionId: string }) {
+  const view = createMemo(() => state.views[props.sessionId]);
+  const summary = createMemo(() => state.sessions.find((s) => s.sessionId === props.sessionId));
+  const [tab, setTab] = createSignal<Tab>("chat");
+  // Keep the terminal mounted once opened, so switching tabs doesn't lose it.
+  const [terminalOpened, setTerminalOpened] = createSignal(false);
+  const [settingsOpen, setSettingsOpen] = createSignal(false);
+
+  createEffect(
+    () => props.sessionId,
+    (id) => follow(id),
+  );
+
+  const harnessName = () => state.harnesses.find((h) => h.id === summary()?.harnessId)?.name ?? summary()?.harnessId;
+  /** The model's display name, from the config option the harness marks as the model. */
+  const modelName = createMemo(() => {
+    const option = view()?.configOptions.find((o) => o.category === "model" || o.id === "model");
+    return option?.type === "select" ? optionLabel(option) : null;
+  });
+
+  const choose = (id: Tab) => {
+    if (id === "terminal") setTerminalOpened(true);
+    setTab(id);
+  };
+
+  return (
+    <section class="session-screen">
+      <header class="chat-head">
+        <button class="icon-btn back" aria-label="Back" onClick={() => openSessionView(null)}>
+          ‹
+        </button>
+        <div class="chat-title">
+          <div class="chat-name">{summary()?.title || basename(summary()?.cwd ?? "Session")}</div>
+          <div class="chat-meta">
+            {harnessName()}
+            <Show when={modelName()}>{(m) => <> · {m()}</>}</Show> · {summary()?.cwd}
+          </div>
+        </div>
+        <Show when={view()?.usage}>
+          {(u) => (
+            <div class="usage" title="Context used">
+              {Math.round((u().used / Math.max(u().size, 1)) * 100)}%
+              <Show when={u().cost}>{(c) => <span> · {c()}</span>}</Show>
+            </div>
+          )}
+        </Show>
+        <Show when={(view()?.configOptions.length ?? 0) > 0 || view()?.modes}>
+          <button
+            class={["icon-btn", { on: settingsOpen() }]}
+            aria-label="Session settings"
+            onClick={() => setSettingsOpen((o) => !o)}
+          >
+            ⚙
+          </button>
+        </Show>
+      </header>
+
+      <Show when={settingsOpen()}>
+        <SettingsMenu sessionId={props.sessionId} onClose={() => setSettingsOpen(false)} />
+      </Show>
+
+      <nav class="tabs" role="tablist">
+        <For each={TABS}>
+          {(t) => (
+            <button role="tab" aria-selected={tab() === t.id ? "true" : "false"} class={{ active: tab() === t.id }} onClick={() => choose(t.id)}>
+              {t.label}
+            </button>
+          )}
+        </For>
+      </nav>
+
+      <div class="tab-body">
+        <Switch>
+          <Match when={tab() === "chat"}>
+            <ChatPanel sessionId={props.sessionId} />
+          </Match>
+          <Match when={tab() === "files"}>
+            <FilesPanel sessionId={props.sessionId} />
+          </Match>
+          <Match when={tab() === "git"}>
+            <GitPanel sessionId={props.sessionId} />
+          </Match>
+        </Switch>
+        <Show when={terminalOpened()}>
+          <div class={["terminal-host", { hidden: tab() !== "terminal" }]}>
+            <TerminalPanel sessionId={props.sessionId} visible={tab() === "terminal"} />
+          </div>
+        </Show>
+      </div>
+    </section>
+  );
+}
+
+function flatOptions(option: SessionConfigOption & { type: "select" }): SessionConfigSelectOption[] {
+  return option.options.flatMap((o) => ("group" in o ? o.options : [o]));
+}
+
+function optionLabel(option: SessionConfigOption & { type: "select" }): string {
+  return flatOptions(option).find((o) => o.value === option.currentValue)?.name ?? option.currentValue;
+}
+
+/** Model, thinking level, mode: whatever settings the harness offers, as it describes them. */
+function SettingsMenu(props: { sessionId: string; onClose: () => void }) {
+  const view = createMemo(() => state.views[props.sessionId]);
+  const options = createMemo(() => view()?.configOptions ?? []);
+  // Harnesses that expose modes as a config option too (omp does) shouldn't show it twice.
+  const showModes = createMemo(() => {
+    const modes = view()?.modes;
+    return modes && !options().some((o) => o.category === "mode" || o.id === "mode") ? modes : null;
+  });
+
+  return (
+    <div class="settings" onKeyDown={(e) => e.key === "Escape" && props.onClose()}>
+      <For each={options()}>
+        {(option) => (
+          <label class="setting">
+            <span title={option.description ?? undefined}>{option.name}</span>
+            <Switch>
+              <Match when={option.type === "select" ? option : null}>
+                {(select) => (
+                  <select
+                    value={select().currentValue}
+                    onChange={(e) => setConfigOption(props.sessionId, select().id, e.currentTarget.value)}
+                  >
+                    <For each={select().options}>
+                      {(entry) =>
+                        "group" in entry ? (
+                          <optgroup label={entry.name}>
+                            <For each={entry.options}>{(o) => <option value={o.value}>{o.name}</option>}</For>
+                          </optgroup>
+                        ) : (
+                          <option value={entry.value}>{entry.name}</option>
+                        )
+                      }
+                    </For>
+                  </select>
+                )}
+              </Match>
+              <Match when={option.type === "boolean" ? option : null}>
+                {(flag) => (
+                  <input
+                    type="checkbox"
+                    checked={flag().currentValue}
+                    onChange={(e) => setConfigOption(props.sessionId, flag().id, e.currentTarget.checked)}
+                  />
+                )}
+              </Match>
+            </Switch>
+          </label>
+        )}
+      </For>
+      <Show when={showModes()}>
+        {(modes) => (
+          <label class="setting">
+            <span>Mode</span>
+            <select value={modes().currentModeId} onChange={(e) => setMode(props.sessionId, e.currentTarget.value)}>
+              <For each={modes().availableModes}>{(m) => <option value={m.id}>{m.name}</option>}</For>
+            </select>
+          </label>
+        )}
+      </Show>
+    </div>
+  );
+}

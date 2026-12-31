@@ -3,9 +3,19 @@
 // permission, and keeps a plan. Enable it with MOBIVIBE_MOCK=1.
 import { randomUUID } from "node:crypto";
 import { Readable, Writable } from "node:stream";
-import { agent, methods, ndJsonStream, PROTOCOL_VERSION, type SessionUpdate } from "@agentclientprotocol/sdk";
+import {
+  agent,
+  methods,
+  ndJsonStream,
+  PROTOCOL_VERSION,
+  type SessionConfigOption,
+  type SessionModeState,
+  type SessionUpdate,
+} from "@agentclientprotocol/sdk";
 
 interface MockSession {
+  config: { model: string; thinking: string };
+  mode: string;
   cwd: string;
   title: string | null;
   updatedAt: string;
@@ -14,6 +24,38 @@ interface MockSession {
 }
 
 const sessions = new Map<string, MockSession>();
+
+const MODELS = [
+  { value: "mock-fast", name: "Mock Fast" },
+  { value: "mock-smart", name: "Mock Smart" },
+];
+
+function configOptions(s: MockSession): SessionConfigOption[] {
+  return [
+    { id: "model", name: "Model", category: "model", type: "select", currentValue: s.config.model, options: MODELS },
+    {
+      id: "thinking",
+      name: "Thinking",
+      category: "thought_level",
+      type: "select",
+      currentValue: s.config.thinking,
+      options: [
+        { value: "off", name: "Off" },
+        { value: "high", name: "High" },
+      ],
+    },
+  ];
+}
+
+function modes(s: MockSession): SessionModeState {
+  return {
+    currentModeId: s.mode,
+    availableModes: [
+      { id: "default", name: "Default" },
+      { id: "plan", name: "Plan", description: "Read-only planning" },
+    ],
+  };
+}
 const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
     const t = setTimeout(resolve, ms);
@@ -24,13 +66,26 @@ const app = agent({ name: "mock" })
   .onRequest(methods.agent.initialize, () => ({
     protocolVersion: PROTOCOL_VERSION,
     agentInfo: { name: "mock", version: "0.1.0" },
-    agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } },
+    agentCapabilities: {
+      loadSession: true,
+      sessionCapabilities: { list: {} },
+      promptCapabilities: { image: true, embeddedContext: true },
+    },
     authMethods: [],
   }))
   .onRequest(methods.agent.session.new, ({ params }) => {
     const sessionId = randomUUID();
-    sessions.set(sessionId, { cwd: params.cwd, title: null, updatedAt: new Date().toISOString(), history: [], abort: null });
-    return { sessionId };
+    const session: MockSession = {
+      config: { model: "mock-fast", thinking: "off" },
+      mode: "default",
+      cwd: params.cwd,
+      title: null,
+      updatedAt: new Date().toISOString(),
+      history: [],
+      abort: null,
+    };
+    sessions.set(sessionId, session);
+    return { sessionId, configOptions: configOptions(session), modes: modes(session) };
   })
   .onRequest(methods.agent.session.list, ({ params }) => ({
     sessions: [...sessions.entries()]
@@ -41,6 +96,19 @@ const app = agent({ name: "mock" })
     const session = sessions.get(params.sessionId);
     if (!session) throw new Error("No such session");
     for (const update of session.history) await client.notify(methods.client.session.update, { sessionId: params.sessionId, update });
+    return { configOptions: configOptions(session), modes: modes(session) };
+  })
+  .onRequest(methods.agent.session.setConfigOption, ({ params }) => {
+    const session = sessions.get(params.sessionId);
+    if (!session) throw new Error("No such session");
+    if (params.configId === "model" || params.configId === "thinking") session.config[params.configId] = String(params.value);
+    return { configOptions: configOptions(session) };
+  })
+  .onRequest(methods.agent.session.setMode, ({ params }) => {
+    const session = sessions.get(params.sessionId);
+    if (!session) throw new Error("No such session");
+    session.mode = params.modeId;
+    return {};
   })
   .onNotification(methods.agent.session.cancel, ({ params }) => sessions.get(params.sessionId)?.abort?.abort())
   .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
@@ -51,6 +119,8 @@ const app = agent({ name: "mock" })
     session.abort = abort;
     const signal = abort.signal;
     const text = params.prompt.map((b) => (b.type === "text" ? b.text : "")).join("");
+    const extras = params.prompt.filter((b) => b.type !== "text");
+    const attached = extras.map((b) => (b.type === "image" ? `an image (${b.mimeType})` : b.type === "resource" ? b.resource.uri.split("/").pop() : b.type));
     session.history.push({ sessionUpdate: "user_message_chunk", content: { type: "text", text } });
 
     const emit = async (update: SessionUpdate) => {
@@ -72,7 +142,11 @@ const app = agent({ name: "mock" })
       session.title = text.slice(0, 40);
       await emit({ sessionUpdate: "session_info_update", title: session.title });
     }
-    await stream("agent_thought_chunk", `The user asked: "${text}". I'll look at the project, then make a small change.`, 15);
+    await stream(
+      "agent_thought_chunk",
+      `The user asked: "${text}"${attached.length ? ` and attached ${attached.join(", ")}` : ""}. Model: ${session.config.model}, mode: ${session.mode}. I'll look at the project, then make a small change.`,
+      15,
+    );
     await emit({
       sessionUpdate: "plan",
       entries: [

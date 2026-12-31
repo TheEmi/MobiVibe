@@ -20,6 +20,8 @@ export interface Config {
   /** Folder the new-session picker starts in. */
   defaultCwd: string;
   harnesses: HarnessDef[];
+  /** Contact the push services see (VAPID subject): a mailto: or https: URL. */
+  pushSubject: string;
   /** Built web client to serve, if it exists. */
   webDist: string;
 }
@@ -34,6 +36,7 @@ interface FileConfig {
   host?: string;
   port?: number;
   defaultCwd?: string;
+  pushSubject?: string;
   /** Replaces the default harness list. */
   harnesses?: HarnessDef[];
 }
@@ -72,6 +75,7 @@ export function loadConfig(): Config {
     tokenSource,
     configDir,
     defaultCwd: file.defaultCwd ?? homedir(),
+    pushSubject: process.env.MOBIVIBE_PUSH_SUBJECT ?? file.pushSubject ?? "mailto:mobivibe@example.com",
     harnesses: [
       ...(file.harnesses ?? DEFAULT_HARNESSES),
       // A fake agent for trying the UI without a model: MOBIVIBE_MOCK=1

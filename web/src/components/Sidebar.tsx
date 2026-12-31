@@ -1,6 +1,13 @@
-import { createMemo, For, Show } from "solid-js";
-import { activeSession, disconnect, openSessionView, state } from "../lib/store.ts";
-import { basename } from "./Chat.tsx";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import {
+  disableNotifications,
+  enableNotifications,
+  notifyState,
+  platformKind,
+  type NotifyState,
+} from "../lib/platform.ts";
+import { activeSession, connection, disconnect, openSessionView, showError, state } from "../lib/store.ts";
+import { basename } from "../lib/util.ts";
 
 export function Sidebar(props: { onNew: () => void }) {
   const sessions = createMemo(() =>
@@ -44,6 +51,7 @@ export function Sidebar(props: { onNew: () => void }) {
         </Show>
       </div>
 
+      <NotificationsToggle />
       <footer class="side-foot">
         <span class="small muted">
           {state.harnesses.filter((h) => h.available).map((h) => h.name).join(" · ") || "no harnesses found"}
@@ -53,5 +61,40 @@ export function Sidebar(props: { onNew: () => void }) {
         </button>
       </footer>
     </aside>
+  );
+}
+
+/** Opt in to notifications when an agent finishes or needs permission. */
+function NotificationsToggle() {
+  const [notify, setNotify] = createSignal<NotifyState | null>(null);
+  onSettled(() => {
+    void notifyState(connection()).then(setNotify, () => setNotify("unsupported"));
+  });
+
+  const toggle = async () => {
+    try {
+      setNotify(notify() === "on" ? await disableNotifications(connection()) : await enableNotifications(connection()));
+    } catch (error) {
+      showError(error);
+    }
+  };
+
+  return (
+    <Show when={platformKind !== "desktop" && notify() !== null}>
+      <div class="notify-row">
+        <span class="small">
+          {notify() === "unsupported"
+            ? "Notifications need HTTPS, and on iPhone the app added to the Home Screen"
+            : notify() === "denied"
+              ? "Notifications are blocked in your settings"
+              : "Notify me when an agent is done or needs me"}
+        </span>
+        <Show when={notify() === "on" || notify() === "off"}>
+          <button class={["switch", { on: notify() === "on" }]} role="switch" aria-checked={notify() === "on" ? "true" : "false"} onClick={() => void toggle()}>
+            <span />
+          </button>
+        </Show>
+      </div>
+    </Show>
   );
 }

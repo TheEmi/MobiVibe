@@ -1,6 +1,6 @@
 import { createSignal, Show } from "solid-js";
 import { activeSession, state } from "../lib/store.ts";
-import { Chat } from "./Chat.tsx";
+import { Session } from "./Session.tsx";
 import { Connect } from "./Connect.tsx";
 import { NewSession } from "./NewSession.tsx";
 import { Sidebar } from "./Sidebar.tsx";
@@ -27,7 +27,7 @@ export function App() {
                 </div>
               }
             >
-              {(id) => <Chat sessionId={id()} />}
+              {(id) => <Session sessionId={id()} />}
             </Show>
           </main>
         </div>

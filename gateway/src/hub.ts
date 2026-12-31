@@ -1,13 +1,18 @@
 import { randomUUID } from "node:crypto";
 import {
   methods,
+  type ContentBlock,
+  type PromptCapabilities,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
+  type SessionConfigOption,
+  type SessionModeState,
   type SessionNotification,
 } from "@agentclientprotocol/sdk";
 import type { HarnessDef } from "./config.ts";
 import { Harness, type HarnessEvents } from "./harness.ts";
 import type {
+  Attachment,
   GatewayEvent,
   HarnessInfo,
   SeqEvent,
@@ -23,6 +28,14 @@ export interface Subscriber {
   send(message: ServerMessage): void;
 }
 
+/** Something happened that a person should know about, if nobody is watching the session. */
+export interface Attention {
+  sessionId: string;
+  kind: "done" | "permission" | "error";
+  title: string;
+  body: string;
+}
+
 interface PendingPermission {
   resolve(response: RequestPermissionResponse): void;
 }
@@ -35,6 +48,9 @@ class Session {
   updatedAt: string | null = null;
   live = true;
   running = false;
+  configOptions: SessionConfigOption[] = [];
+  modes: SessionModeState | null = null;
+  promptCaps: PromptCapabilities = {};
   readonly pending = new Map<string, PendingPermission>();
   readonly subscribers = new Set<Subscriber>();
   private events: SeqEvent[] = [];
@@ -58,7 +74,26 @@ class Session {
       live: this.live,
       running: this.running,
       pendingPermissions: this.pending.size,
+      accepts: { images: Boolean(this.promptCaps.image), files: true },
     };
+  }
+
+  /** Text of the agent's most recent message. */
+  lastAgentText(): string {
+    let text = "";
+    for (let i = this.events.length - 1; i >= 0; i--) {
+      const event = this.events[i]!.event;
+      if (event.kind === "prompt") break;
+      if (event.kind !== "update") continue;
+      const update = event.update;
+      if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") text = update.content.text + text;
+      else if (text) break;
+    }
+    return text;
+  }
+
+  pushConfig(): void {
+    this.push({ kind: "config", configOptions: this.configOptions, modes: this.modes });
   }
 
   push(event: GatewayEvent): void {
@@ -99,6 +134,10 @@ export class Hub implements HarnessEvents {
   private readonly harnesses = new Map<string, Harness>();
   private readonly sessions = new Map<string, Session>();
   private readonly listeners = new Set<Subscriber>();
+  /** Which listeners are on screen, and which session each shows. */
+  private readonly presence = new Map<Subscriber, { visible: boolean; sessionId: string | null }>();
+  /** Called when something needs a person's attention (push notifications). */
+  onAttention: (attention: Attention) => void = () => {};
 
   constructor(defs: HarnessDef[]) {
     for (const def of defs) this.harnesses.set(def.id, new Harness(def, this));
@@ -133,6 +172,7 @@ export class Hub implements HarnessEvents {
           live: false,
           running: false,
           pendingPermissions: 0,
+          accepts: { images: false, files: true },
         },
     );
   }
@@ -145,6 +185,10 @@ export class Hub implements HarnessEvents {
       agent.request(methods.agent.session.new, { cwd, mcpServers: [] }),
     );
     const session = new Session(response.sessionId, harnessId, cwd);
+    session.promptCaps = (await harness.agent()).init.agentCapabilities?.promptCapabilities ?? {};
+    session.configOptions = response.configOptions ?? [];
+    session.modes = response.modes ?? null;
+    session.pushConfig();
     this.sessions.set(session.sessionId, session);
     this.broadcastSessions();
     return session.summary();
@@ -161,9 +205,13 @@ export class Hub implements HarnessEvents {
     if (existing) session.title = existing.title;
     this.sessions.set(sessionId, session);
     try {
-      await harness.request((agent) =>
+      const response = await harness.request((agent) =>
         agent.request(methods.agent.session.load, { sessionId, cwd, mcpServers: [] }),
       );
+      session.promptCaps = (await harness.agent()).init.agentCapabilities?.promptCapabilities ?? {};
+      session.configOptions = response?.configOptions ?? [];
+      session.modes = response?.modes ?? null;
+      session.pushConfig();
     } catch (error) {
       if (existing) this.sessions.set(sessionId, existing);
       else this.sessions.delete(sessionId);
@@ -178,25 +226,32 @@ export class Hub implements HarnessEvents {
     return session.summary();
   }
 
-  async prompt(sessionId: string, text: string): Promise<void> {
+  async prompt(sessionId: string, text: string, attachments: Attachment[] = []): Promise<void> {
     const session = this.session(sessionId);
     if (!session.live) throw new Error("This session is closed. Reopen it first.");
     if (session.running) throw new Error("The agent is still working. Stop it or wait for it to finish.");
     const harness = this.harness(session.harnessId);
+    const prompt = buildPrompt(text, attachments, session.promptCaps);
 
     session.running = true;
-    session.push({ kind: "prompt", text, at: Date.now() });
+    session.push({ kind: "prompt", text, attachments: attachments.map((a) => a.name), at: Date.now() });
     this.broadcastSessions();
     try {
       const response = await harness.request((agent) =>
-        agent.request(methods.agent.session.prompt, {
-          sessionId,
-          prompt: [{ type: "text", text }],
-        }),
+        agent.request(methods.agent.session.prompt, { sessionId, prompt }),
       );
       session.push({ kind: "turn_end", stopReason: response.stopReason, at: Date.now() });
+      if (response.stopReason !== "cancelled") {
+        this.attention({
+          sessionId,
+          kind: "done",
+          title: `${session.title || shortPath(session.cwd)} is done`,
+          body: lastAgentText(session) || "The agent finished its turn.",
+        });
+      }
     } catch (error) {
       session.push({ kind: "error", message: errorMessage(error), at: Date.now() });
+      this.attention({ sessionId, kind: "error", title: `${session.title || shortPath(session.cwd)} failed`, body: errorMessage(error) });
     } finally {
       session.running = false;
       this.broadcastSessions();
@@ -210,6 +265,38 @@ export class Hub implements HarnessEvents {
     if (!session.running) return;
     const { agent } = await this.harness(session.harnessId).agent();
     await agent.notify(methods.agent.session.cancel, { sessionId });
+  }
+
+  async setConfig(sessionId: string, configId: string, value: string | boolean): Promise<void> {
+    const session = this.session(sessionId);
+    const response = await this.harness(session.harnessId).request((agent) =>
+      agent.request(
+        methods.agent.session.setConfigOption,
+        typeof value === "boolean"
+          ? { sessionId, configId, type: "boolean", value }
+          : { sessionId, configId, value },
+      ),
+    );
+    session.configOptions = response.configOptions;
+    session.pushConfig();
+  }
+
+  async setMode(sessionId: string, modeId: string): Promise<void> {
+    const session = this.session(sessionId);
+    await this.harness(session.harnessId).request((agent) =>
+      agent.request(methods.agent.session.setMode, { sessionId, modeId }),
+    );
+    if (session.modes) session.modes = { ...session.modes, currentModeId: modeId };
+    session.pushConfig();
+  }
+
+  setPresence(sub: Subscriber, visible: boolean, sessionId: string | null): void {
+    this.presence.set(sub, { visible, sessionId });
+  }
+
+  /** The folder of a session the gateway knows about. */
+  cwdOf(sessionId: string): string {
+    return this.session(sessionId).cwd;
   }
 
   resolvePermission(sessionId: string, requestId: string, optionId: string | null): void {
@@ -233,6 +320,7 @@ export class Hub implements HarnessEvents {
 
   removeListener(sub: Subscriber): void {
     this.listeners.delete(sub);
+    this.presence.delete(sub);
     for (const session of this.sessions.values()) session.subscribers.delete(sub);
   }
 
@@ -262,6 +350,14 @@ export class Hub implements HarnessEvents {
       session.title = update.title;
       this.broadcastSessions();
     }
+    if (update.sessionUpdate === "config_option_update") {
+      session.configOptions = update.configOptions;
+      return session.pushConfig();
+    }
+    if (update.sessionUpdate === "current_mode_update") {
+      if (session.modes) session.modes = { ...session.modes, currentModeId: update.currentModeId };
+      return session.pushConfig();
+    }
     session.push({ kind: "update", update });
   }
 
@@ -281,6 +377,12 @@ export class Hub implements HarnessEvents {
       });
       session.push({ kind: "permission", requestId, toolCall: request.toolCall, options: request.options });
       this.broadcastSessions();
+      this.attention({
+        sessionId: session.sessionId,
+        kind: "permission",
+        title: `${session.title || shortPath(session.cwd)} needs permission`,
+        body: request.toolCall.title ?? "The agent wants to run a tool.",
+      });
     });
   }
 
@@ -310,10 +412,48 @@ export class Hub implements HarnessEvents {
     return session;
   }
 
+  /** Tell the person, unless a client has this session on screen right now. */
+  private attention(attention: Attention): void {
+    for (const p of this.presence.values()) if (p.visible && p.sessionId === attention.sessionId) return;
+    this.onAttention(attention);
+  }
+
   private broadcastSessions(): void {
     const message: ServerMessage = { type: "sessions", sessions: this.liveSessions() };
     for (const sub of this.listeners) sub.send(message);
   }
+}
+
+/** Turn a prompt and its attachments into ACP content blocks the harness accepts. */
+function buildPrompt(text: string, attachments: Attachment[], caps: PromptCapabilities): ContentBlock[] {
+  const blocks: ContentBlock[] = [];
+  const inlined: string[] = [];
+  for (const file of attachments) {
+    if (file.mimeType.startsWith("image/")) {
+      if (!caps.image) throw new Error(`This harness can't take images (${file.name}).`);
+      blocks.push({ type: "image", mimeType: file.mimeType, data: file.data });
+      continue;
+    }
+    const content = Buffer.from(file.data, "base64");
+    if (content.subarray(0, 8000).includes(0)) throw new Error(`${file.name} looks binary; only text files and images can be attached.`);
+    const uri = `attachment:///${encodeURIComponent(file.name)}`;
+    if (caps.embeddedContext) {
+      blocks.push({ type: "resource", resource: { uri, mimeType: file.mimeType || "text/plain", text: content.toString("utf8") } });
+    } else {
+      // Harnesses without embedded files get them as plain text in the prompt.
+      inlined.push(`<file name="${file.name}">\n${content.toString("utf8")}\n</file>`);
+    }
+  }
+  return [{ type: "text", text: inlined.length ? `${text}\n\n${inlined.join("\n\n")}` : text }, ...blocks];
+}
+
+function shortPath(path: string): string {
+  return path.split("/").filter(Boolean).pop() ?? path;
+}
+
+/** The end of the agent's last message, for a notification body. */
+function lastAgentText(session: Session): string {
+  return session.lastAgentText().replace(/\s+/g, " ").trim().slice(-160);
 }
 
 export function errorMessage(error: unknown): string {

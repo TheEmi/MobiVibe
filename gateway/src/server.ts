@@ -6,6 +6,9 @@ import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { Config } from "./config.ts";
 import { errorMessage, type Hub, type Subscriber } from "./hub.ts";
+import type { Push } from "./push.ts";
+import type { Terminals } from "./terminals.ts";
+import { gitCommit, gitDiff, gitPush, gitStage, gitStatus, listFiles, readFile } from "./workspace.ts";
 import {
   WS_PROTOCOL,
   type ClientMessage,
@@ -29,10 +32,10 @@ const MIME: Record<string, string> = {
 
 /** Largest JSON request body accepted. */
 const MAX_BODY = 1024 * 1024;
-/** Largest WebSocket message accepted (a long prompt fits easily). */
-const MAX_WS_MESSAGE = 4 * 1024 * 1024;
+/** Largest WebSocket message accepted: a prompt with a few attached images. */
+const MAX_WS_MESSAGE = 32 * 1024 * 1024;
 
-export function startServer(config: Config, hub: Hub) {
+export function startServer(config: Config, hub: Hub, terminals: Terminals, push: Push) {
   const tokenOk = (candidate: string | undefined): boolean => {
     if (!candidate) return false;
     const a = Buffer.from(candidate);
@@ -103,12 +106,62 @@ export function startServer(config: Config, hub: Hub) {
         case "GET /api/dirs":
           return sendJson(res, 200, await listDirs(url.searchParams.get("path") || config.defaultCwd));
 
+        // ---- files and git, inside a session's folder ----
+        case "GET /api/files":
+          return sendJson(res, 200, await listFiles(sessionCwd(url), url.searchParams.get("path") ?? ""));
+
+        case "GET /api/file":
+          return sendJson(res, 200, await readFile(sessionCwd(url), url.searchParams.get("path") ?? ""));
+
+        case "GET /api/git/status":
+          return sendJson(res, 200, await gitStatus(sessionCwd(url)));
+
+        case "GET /api/git/diff": {
+          const diff = await gitDiff(sessionCwd(url), url.searchParams.get("path") ?? "", url.searchParams.get("staged") === "1");
+          return sendJson(res, 200, { diff });
+        }
+
+        case "POST /api/git/stage": {
+          const body = (await readJson(req)) as { sessionId: string; paths: string[]; unstage?: boolean };
+          return sendJson(res, 200, await gitStage(hub.cwdOf(body.sessionId), body.paths, Boolean(body.unstage)));
+        }
+
+        case "POST /api/git/commit": {
+          const body = (await readJson(req)) as { sessionId: string; message: string };
+          return sendJson(res, 200, await gitCommit(hub.cwdOf(body.sessionId), body.message));
+        }
+
+        case "POST /api/git/push": {
+          const body = (await readJson(req)) as { sessionId: string };
+          return sendJson(res, 200, await gitPush(hub.cwdOf(body.sessionId)));
+        }
+
+        // ---- push notifications ----
+        case "GET /api/push/key":
+          return sendJson(res, 200, { publicKey: push.publicKey });
+
+        case "POST /api/push/subscribe": {
+          const body = (await readJson(req)) as { subscription: Parameters<Push["subscribe"]>[0] };
+          push.subscribe(body.subscription);
+          return sendJson(res, 200, { ok: true });
+        }
+
+        case "POST /api/push/unsubscribe": {
+          const body = (await readJson(req)) as { endpoint: string };
+          push.unsubscribe(body.endpoint);
+          return sendJson(res, 200, { ok: true });
+        }
+
         default:
           return sendJson(res, 404, { error: `No route for ${route}` });
       }
     } catch (error) {
       sendJson(res, 400, { error: errorMessage(error) });
     }
+  }
+
+  function sessionCwd(url: URL): string {
+    return hub.cwdOf(url.searchParams.get("sessionId") ?? "");
   }
 
   // ---- WebSocket -------------------------------------------------------------
@@ -151,6 +204,7 @@ export function startServer(config: Config, hub: Hub) {
     ws.on("close", () => {
       clearInterval(heartbeat);
       hub.removeListener(sub);
+      terminals.detach(sub);
     });
 
     ws.on("message", (data) => {
@@ -161,7 +215,11 @@ export function startServer(config: Config, hub: Hub) {
         return sub.send({ type: "error", message: "Malformed message" });
       }
       handleMessage(sub, message).catch((error) =>
-        sub.send({ type: "error", message: errorMessage(error), sessionId: "sessionId" in message ? message.sessionId : undefined }),
+        sub.send({
+          type: "error",
+          message: errorMessage(error),
+          sessionId: "sessionId" in message ? (message.sessionId ?? undefined) : undefined,
+        }),
       );
     });
   }
@@ -173,11 +231,25 @@ export function startServer(config: Config, hub: Hub) {
       case "unsubscribe":
         return hub.unsubscribe(sub, message.sessionId);
       case "prompt":
-        return hub.prompt(message.sessionId, message.text);
+        return hub.prompt(message.sessionId, message.text, message.attachments);
       case "cancel":
         return hub.cancel(message.sessionId);
       case "permission":
         return hub.resolvePermission(message.sessionId, message.requestId, message.optionId);
+      case "set_config":
+        return hub.setConfig(message.sessionId, message.configId, message.value);
+      case "set_mode":
+        return hub.setMode(message.sessionId, message.modeId);
+      case "presence":
+        return hub.setPresence(sub, message.visible, message.sessionId);
+      case "term_open":
+        return terminals.open(sub, message.sessionId, hub.cwdOf(message.sessionId), message.cols, message.rows);
+      case "term_input":
+        return terminals.input(message.sessionId, message.data);
+      case "term_resize":
+        return terminals.resize(message.sessionId, message.cols, message.rows);
+      case "term_close":
+        return terminals.close(message.sessionId);
     }
   }
 

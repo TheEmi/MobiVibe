@@ -1,5 +1,6 @@
 import { createSignal } from "solid-js";
 import { api } from "../lib/api.ts";
+import { servedByGateway } from "../lib/platform.ts";
 import { connect, showError } from "../lib/store.ts";
 
 export function Connect() {
@@ -31,7 +32,7 @@ export function Connect() {
           <input
             inputmode="url"
             autocapitalize="off"
-            placeholder="Leave empty to use this page's server"
+            placeholder={servedByGateway ? "Leave empty to use this page's server" : "https://your-server.tailnet.ts.net"}
             value={baseUrl()}
             onInput={(e) => setBaseUrl(e.currentTarget.value)}
           />
@@ -46,7 +47,7 @@ export function Connect() {
             onInput={(e) => setToken(e.currentTarget.value)}
           />
         </label>
-        <button class="btn primary wide" disabled={busy() || !token().trim()}>
+        <button class="btn primary wide" disabled={busy() || !token().trim() || (!servedByGateway && !baseUrl().trim())}>
           {busy() ? "Connecting…" : "Connect"}
         </button>
         <p class="small muted">

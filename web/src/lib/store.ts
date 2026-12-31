@@ -1,10 +1,13 @@
 import { createSignal, createStore, reconcile } from "solid-js";
 import { api, loadConnection, saveConnection, wsUrl, type Connection } from "./api.ts";
+import { notifyLocal, onNotificationAction, onNotificationOpen, platformKind, setBadge } from "./platform.ts";
 import { applyEvents, emptyView, type SessionView } from "./transcript.ts";
 import {
   WS_PROTOCOL,
+  type Attachment,
   type ClientMessage,
   type HarnessInfo,
+  type SeqEvent,
   type ServerMessage,
   type SessionSummary,
 } from "../../../shared/protocol.ts";
@@ -44,7 +47,10 @@ export function openSessionView(sessionId: string | null): void {
   location.hash = sessionId ? `#/s/${encodeURIComponent(sessionId)}` : "#/";
 }
 
-window.addEventListener("hashchange", () => setActiveSession(routeSession()));
+window.addEventListener("hashchange", () => {
+  setActiveSession(routeSession());
+  sendPresence();
+});
 
 // ---- toast -----------------------------------------------------------------
 
@@ -74,6 +80,11 @@ function send(message: ClientMessage): boolean {
   return true;
 }
 
+/** Tell the gateway whether we're on screen and which session we show, so it skips pushes for it. */
+function sendPresence(): void {
+  send({ type: "presence", visible: document.visibilityState === "visible", sessionId: routeSession() });
+}
+
 function connectSocket(): void {
   const conn = current;
   if (!conn) return;
@@ -88,7 +99,9 @@ function connectSocket(): void {
     opened = true;
     retryDelay = 500;
     setState((s) => void (s.link = "online"));
+    sendPresence();
     for (const [sessionId, since] of followed) send({ type: "subscribe", sessionId, since });
+    for (const listener of reconnectListeners) listener();
     void refreshHarnesses();
   };
 
@@ -125,19 +138,52 @@ function handleServerMessage(message: ServerMessage): void {
       setState((s) => {
         reconcile(message.sessions, "sessionId")(s.sessions);
       });
+      setBadge(message.sessions.filter((s) => s.pendingPermissions > 0).length);
+      // The desktop and phone apps watch every session so they can notify about any of them.
+      if (platformKind !== "web") for (const s of message.sessions) if (s.live) follow(s.sessionId);
       return;
     case "events": {
       const { sessionId, events, reset = false } = message;
+      if (!reset) notifyAbout(sessionId, events);
       setState((s) => {
-        const view = (s.views[sessionId] ??= emptyView());
+        // Read the view back through the store: `??=` would hand back the plain object, not the store's proxy.
+        if (!s.views[sessionId]) s.views[sessionId] = emptyView();
+        const view = s.views[sessionId]!;
         applyEvents(view, events, reset);
         followed.set(sessionId, view.lastSeq);
       });
       return;
     }
+    case "term_output":
+    case "term_exit":
+      terminalListeners.get(message.sessionId)?.(message);
+      return;
     case "error":
       showError(message.message);
       return;
+  }
+}
+
+/** Desktop and phone apps notify locally; in a browser the gateway's Web Push does it. */
+function notifyAbout(sessionId: string, events: SeqEvent[]): void {
+  if (platformKind === "web") return;
+  if (document.visibilityState === "visible" && routeSession() === sessionId) return;
+  const since = followed.get(sessionId) ?? 0;
+  const session = state.sessions.find((s) => s.sessionId === sessionId);
+  const name = session?.title || session?.cwd.split("/").pop() || "A session";
+  for (const { seq, event } of events) {
+    if (seq <= since) continue;
+    if (event.kind === "permission") {
+      // Answer right from the notification: action ids carry the request and the option.
+      const actions = event.options.slice(0, 3).map((o) => ({
+        id: `perm:${event.requestId}:${o.optionId}`,
+        title: o.name,
+        destructive: o.kind.startsWith("reject"),
+      }));
+      void notifyLocal(`${name} needs permission`, event.toolCall.title ?? "", sessionId, actions);
+    }
+    else if (event.kind === "turn_end" && event.stopReason !== "cancelled") void notifyLocal(`${name} is done`, "", sessionId);
+    else if (event.kind === "error") void notifyLocal(`${name} failed`, event.message, sessionId);
   }
 }
 
@@ -148,8 +194,8 @@ export function follow(sessionId: string): void {
   send({ type: "subscribe", sessionId, since: 0 });
 }
 
-export function sendPrompt(sessionId: string, text: string): boolean {
-  return send({ type: "prompt", sessionId, text });
+export function sendPrompt(sessionId: string, text: string, attachments: Attachment[] = []): boolean {
+  return send({ type: "prompt", sessionId, text, attachments });
 }
 
 export function cancelTurn(sessionId: string): void {
@@ -159,6 +205,48 @@ export function cancelTurn(sessionId: string): void {
 export function answerPermission(sessionId: string, requestId: string, optionId: string | null): void {
   send({ type: "permission", sessionId, requestId, optionId });
 }
+
+export function setConfigOption(sessionId: string, configId: string, value: string | boolean): void {
+  send({ type: "set_config", sessionId, configId, value });
+}
+
+export function setMode(sessionId: string, modeId: string): void {
+  send({ type: "set_mode", sessionId, modeId });
+}
+
+// ---- terminals ---------------------------------------------------------------
+
+type TerminalMessage = Extract<ServerMessage, { type: "term_output" | "term_exit" }>;
+const terminalListeners = new Map<string, (message: TerminalMessage) => void>();
+const reconnectListeners = new Set<() => void>();
+
+/**
+ * Attach a terminal view to a session's shell, starting one if needed.
+ * `reopen` starts a new shell after the old one exited; `detach` stops listening.
+ */
+export function attachTerminal(
+  sessionId: string,
+  size: () => { cols: number; rows: number },
+  onMessage: (message: TerminalMessage) => void,
+): { reopen: () => void; detach: () => void } {
+  const open = () => void send({ type: "term_open", sessionId, ...size() });
+  terminalListeners.set(sessionId, onMessage);
+  reconnectListeners.add(open);
+  open();
+  return {
+    reopen: open,
+    detach: () => {
+      terminalListeners.delete(sessionId);
+      reconnectListeners.delete(open);
+    },
+  };
+}
+
+export const terminal = {
+  input: (sessionId: string, data: string) => send({ type: "term_input", sessionId, data }),
+  resize: (sessionId: string, cols: number, rows: number) => send({ type: "term_resize", sessionId, cols, rows }),
+  close: (sessionId: string) => send({ type: "term_close", sessionId }),
+};
 
 // ---- connection ------------------------------------------------------------
 
@@ -207,8 +295,14 @@ export function boot(): void {
   setActiveSession(routeSession());
   const conn = loadConnection();
   if (conn) connect(conn);
-  // Phones suspend background tabs: reconnect right away when the app comes back.
+  void onNotificationOpen((sessionId) => openSessionView(sessionId));
+  onNotificationAction((sessionId, actionId) => {
+    const [kind, requestId, ...option] = actionId.split(":");
+    if (kind === "perm" && requestId) answerPermission(sessionId, requestId, option.join(":"));
+  });
   document.addEventListener("visibilitychange", () => {
+    sendPresence();
+    // Phones suspend background tabs: reconnect right away when the app comes back.
     if (document.visibilityState === "visible" && current && !socket) {
       retryDelay = 500;
       connectSocket();

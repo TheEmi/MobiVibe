@@ -1,6 +1,10 @@
 import type {
   CreateSessionBody,
   DirListing,
+  FileContent,
+  FileListing,
+  GitResult,
+  GitStatus,
   HarnessInfo,
   OpenSessionBody,
   SessionSummary,
@@ -79,4 +83,20 @@ export const api = {
   openSession: (c: Connection, body: OpenSessionBody) => call<SessionSummary>(c, "/api/sessions/open", body),
   dirs: (c: Connection, path?: string) =>
     call<DirListing>(c, `/api/dirs${path ? `?path=${encodeURIComponent(path)}` : ""}`),
+  files: (c: Connection, sessionId: string, path: string) =>
+    call<FileListing>(c, `/api/files?${query({ sessionId, path })}`),
+  file: (c: Connection, sessionId: string, path: string) =>
+    call<FileContent>(c, `/api/file?${query({ sessionId, path })}`),
+  gitStatus: (c: Connection, sessionId: string) => call<GitStatus>(c, `/api/git/status?${query({ sessionId })}`),
+  gitDiff: (c: Connection, sessionId: string, path: string, staged: boolean) =>
+    call<{ diff: string }>(c, `/api/git/diff?${query({ sessionId, path, staged: staged ? "1" : "0" })}`),
+  gitStage: (c: Connection, sessionId: string, paths: string[], unstage = false) =>
+    call<GitResult>(c, "/api/git/stage", { sessionId, paths, unstage }),
+  gitCommit: (c: Connection, sessionId: string, message: string) =>
+    call<GitResult>(c, "/api/git/commit", { sessionId, message }),
+  gitPush: (c: Connection, sessionId: string) => call<GitResult>(c, "/api/git/push", { sessionId }),
 };
+
+function query(params: Record<string, string>): string {
+  return new URLSearchParams(params).toString();
+}
