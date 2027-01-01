@@ -128,7 +128,7 @@ export function PreviewPanel(props: { sessionId: string; visible: boolean }) {
                   fallback={<>Make port {info()?.previewPort} of the server reachable (or set up Tailscale in Settings).</>}
                 >
                   Add <code>{previewHost()}</code> as a second domain of this app, on the same port as{" "}
-                  <code>{appHost()}</code>, with its DNS pointing at the server.
+                  <code>{appHost()}</code>, with its DNS pointing at the server the same way as the app's own name.
                 </Show>
               </div>
             </Show>

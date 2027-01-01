@@ -194,8 +194,10 @@ based), add it like any other app:
 3. **Volume:** one at `/home/mobivibe` (40 GB is plenty). Projects, sessions, agent logins,
    the token and the SSH key live there and survive redeploys.
 4. **Networking:** HTTP port `8787`; two domains, `code.example.com` and
-   `preview.code.example.com`, both on that port (previews need their own origin: opened on a
-   domain, MobiVibe serves them on `preview.<domain>` by itself). Or skip the domains and use
+   `code-preview.example.com`, both on that port (previews need their own origin: opened on a
+   domain, MobiVibe serves them on `<name>-preview.<rest of the domain>` by itself, a name that
+   wildcard certificates (`*.example.com`) cover; `MOBIVIBE_PREVIEW_HOST` picks
+   another). Or skip the domains and use
    Settings → Tailscale.
 5. **Environment** (optional, as secrets): `ANTHROPIC_API_KEY` or other provider keys,
    `GH_TOKEN`, `MOBIVIBE_GIT_NAME` and `MOBIVIBE_GIT_EMAIL` for the agents' commits.

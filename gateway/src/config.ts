@@ -33,7 +33,8 @@ export interface Config {
   /**
    * A host name the gateway's own port serves previews on, for setups where only one port is
    * reachable (a reverse proxy with a domain per app). "auto": when the app is opened through an
-   * HTTPS proxy on a domain without a port, previews are on preview.<that domain>.
+   * HTTPS proxy on a domain without a port, previews are on a sibling name (code.example.com →
+   * code-preview.example.com; preview.example.com for a bare domain). A name sets it exactly.
    */
   previewHost: string | null;
   /** Dictation (TinyASR): language pack and default language; null = off. */

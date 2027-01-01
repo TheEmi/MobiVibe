@@ -75,7 +75,7 @@ COPY --from=build /app /opt/mobivibe
 COPY deploy/mobivibe-start.sh /usr/local/bin/mobivibe-start
 RUN chmod 0755 /usr/local/bin/mobivibe-start
 
-# Behind an HTTPS proxy with a domain per app, previews are on preview.<your domain>: give the
+# Opened on a domain, previews are on a sibling name (code.example.com → code-preview.example.com): give the
 # app both domains. Otherwise they're on port 8788.
 ENV LANG=en_US.UTF-8 \
     MOBIVIBE_HOST=0.0.0.0 \

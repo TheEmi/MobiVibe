@@ -73,25 +73,25 @@ export function startServer(config: Config, { hub, terminals, push, preview, voi
   const forPreview = (req: IncomingMessage): boolean => {
     if (!preview || !config.previewHost) return false;
     const host = hostOf(req).replace(/:\d+$/, "");
-    return config.previewHost === "auto" ? host.startsWith("preview.") : host === config.previewHost;
+    return config.previewHost === "auto" ? isPreviewName(host) : host === config.previewHost;
   };
 
   /** Where the client opens previews, as seen from this request; null = the gateway's host on the preview port. */
   /**
    * "//host" (no scheme) means: the same scheme as the page, which a TLS-terminating proxy in
-   * front (Cloudflare, say) may hide from us.
+   * front may hide from us.
    */
   function previewUrlFor(req: IncomingMessage): string | null {
     if (config.previewUrl) return config.previewUrl;
     if (config.previewHost === "auto") {
       const host = hostOf(req);
       const name = host.replace(/:\d+$/, "");
-      if (!preview || !name || name.startsWith("preview.")) return null;
+      if (!preview || !name || isPreviewName(name)) return null;
       // tailscale serve: one name per machine, so previews are served on their own port.
       if (name.endsWith(".ts.net")) return `https://${name}:${preview.port}`;
       // Opened on a port, an address or a one-word name: previews are on the preview port.
       if (host.includes(":") || name === "localhost" || !name.includes(".") || /^[\d.]+$/.test(name)) return null;
-      return `//preview.${name}`;
+      return `//${previewNameFor(name)}`;
     }
     return config.previewHost ? `//${config.previewHost}` : null;
   }
@@ -504,4 +504,19 @@ function serveStatic(root: string, pathname: string, res: ServerResponse): void 
     "Cache-Control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
   });
   createReadStream(path).pipe(res);
+}
+
+/**
+ * The preview host name for an app host name: a sibling one level deep (code.example.com →
+ * code-preview.example.com), which wildcard certificates (*.example.com) cover; preview.example.com for a bare domain.
+ */
+export function previewNameFor(host: string): string {
+  const labels = host.split(".");
+  if (labels.length <= 2) return `preview.${host}`;
+  return [`${labels[0]}-preview`, ...labels.slice(1)].join(".");
+}
+
+/** Whether a host name is one that previewNameFor makes (or the older preview.<host>). */
+function isPreviewName(host: string): boolean {
+  return host.startsWith("preview.") || /^[^.]+-preview\./.test(host);
 }
