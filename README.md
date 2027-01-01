@@ -135,6 +135,12 @@ itself isn't checkpointed (too big).
   back the address the browser ended on (the provider sends it to the server's `localhost`,
   which your phone can't reach: pasting it finishes the login).
 
+- *Signed in*: what each agent is signed in to and which keys it sees, asked of the agents
+  themselves (`omp usage`, `opencode auth list`), with omp's subscription limits (session and
+  weekly windows, how much is used, when they reset).
+- *Screenshots and videos*: when agents may use their browser tools: only when you ask (the
+  default), when the agent thinks it helps, or never.
+
 *Git*, all kept where git itself looks in the gateway user's home, so every agent and
 terminal uses it:
 - *Commit as*: `user.name` and `user.email` for the agents' commits.
@@ -165,6 +171,12 @@ Auto-approved requests still show in the transcript.
 Approvals are a guardrail, not a sandbox: agents run as your user. For real isolation, run
 the agents in a VM or container (see below).
 
+### Usage
+
+The gauge in a session's header shows how full the model's context is; tap it for the tokens
+the session's turns used (input, output, cache), the agent's cost estimate at API prices (which
+isn't what you pay on a subscription), and the subscription limits the agent reports.
+
 ### Live preview
 
 The **Preview** tab lists servers listening on the gateway's machine, those started in the
@@ -189,6 +201,10 @@ opens the app it's building in a headless Chromium on the server (`http://localh
 runs steps (click, type, press, scroll, wait, and `expect` checks that fail the run), and gets
 the screenshot back, with each step's result, console errors and failed requests, so it can see
 and fix what it built. `browser_record` saves an MP4 of the run, paced to be watchable.
+
+The agent gets a small copy of each screenshot (at most 1024 px, a JPEG: about 600–900 tokens);
+the saved files keep full size. By default agents only use the tools when you ask (Settings →
+Agents → Screenshots and videos).
 
 Each capture shows up in the chat as a card: the screenshot or video, *Passed* or *Failed*, the
 failing step, and the steps and console errors. Captures are kept in

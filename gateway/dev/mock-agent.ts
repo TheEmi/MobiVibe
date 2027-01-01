@@ -237,7 +237,8 @@ const app = agent({ name: "mock" })
         : "Okay, I left **src/greet.ts** unchanged. Tell me what you'd like instead.",
     );
     session.abort = null;
-    return stopped() ?? { stopReason: "end_turn" };
+    // Tokens the turn used, as real harnesses report them (an unstable ACP field).
+    return stopped() ?? ({ stopReason: "end_turn", usage: { inputTokens: 1840, outputTokens: 420, totalTokens: 14660, cachedReadTokens: 12400 } } as { stopReason: "end_turn" });
   });
 
 app.connect(

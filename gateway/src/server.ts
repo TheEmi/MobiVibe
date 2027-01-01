@@ -6,11 +6,13 @@ import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { Socket } from "node:net";
 import { homedir } from "node:os";
-import { LOGIN_TERMINAL } from "../../shared/protocol.ts";
+import { LOGIN_TERMINAL, type AppSettings } from "../../shared/protocol.ts";
 import type { Secrets } from "./secrets.ts";
 import type { Tailscale } from "./tailscale.ts";
 import type { GitAccountsService } from "./git-accounts.ts";
 import type { Captures } from "./captures.ts";
+import type { AgentAccountsService } from "./agent-accounts.ts";
+import type { Settings } from "./settings.ts";
 import type { Config } from "./config.ts";
 import { errorMessage, type Hub, type Subscriber } from "./hub.ts";
 import type { Preview } from "./preview.ts";
@@ -54,9 +56,11 @@ export interface Services {
   tailscale: Tailscale;
   gitAccounts: GitAccountsService;
   captures: Captures;
+  agentAccounts: AgentAccountsService;
+  settings: Settings;
 }
 
-export function startServer(config: Config, { hub, terminals, push, preview, voice, secrets, tailscale, gitAccounts, captures }: Services) {
+export function startServer(config: Config, { hub, terminals, push, preview, voice, secrets, tailscale, gitAccounts, captures, agentAccounts, settings }: Services) {
   const tokenOk = (candidate: string | undefined): boolean => {
     if (!candidate) return false;
     const a = Buffer.from(candidate);
@@ -185,13 +189,13 @@ export function startServer(config: Config, { hub, terminals, push, preview, voi
         case "POST /api/secrets": {
           const body = (await readJson(req)) as { name?: unknown; value?: unknown };
           secrets.set(body.name, body.value);
-          hub.restartIdleHarnesses();
+          (agentAccounts.forget(), hub.restartIdleHarnesses());
           return sendJson(res, 200, secrets.list());
         }
         case "POST /api/secrets/delete": {
           const body = (await readJson(req)) as { name?: unknown };
           secrets.delete(body.name);
-          hub.restartIdleHarnesses();
+          (agentAccounts.forget(), hub.restartIdleHarnesses());
           return sendJson(res, 200, secrets.list());
         }
         case "POST /api/harnesses/restart": {
@@ -199,6 +203,21 @@ export function startServer(config: Config, { hub, terminals, push, preview, voi
           hub.restartHarness(String(body.harnessId ?? ""));
           return sendJson(res, 200, hub.harnessInfo());
         }
+
+        // ---- app settings, and what the agents are signed in to ----
+        case "GET /api/settings":
+          return sendJson(res, 200, settings.get());
+        case "POST /api/settings":
+          return sendJson(res, 200, settings.set((await readJson(req)) as Partial<AppSettings>));
+        case "GET /api/agent-accounts":
+          return sendJson(
+            res,
+            200,
+            await agentAccounts.all(
+              hub.harnessInfo().map((h) => h.id),
+              url.searchParams.get("refresh") === "1",
+            ),
+          );
 
         // ---- captures (screenshots and videos the agents took) ----
         case "GET /api/captures": {
@@ -496,7 +515,7 @@ export function startServer(config: Config, { hub, terminals, push, preview, voi
           // A sign-in command, in the home folder. When it's done, idle agents restart to see the login.
           const command = hub.loginCommand(message.sessionId.slice(LOGIN_TERMINAL.length));
           if (!command) throw new Error("That agent has no sign-in command");
-          return terminals.open(sub, message.sessionId, homedir(), message.cols, message.rows, command, () => hub.restartIdleHarnesses());
+          return terminals.open(sub, message.sessionId, homedir(), message.cols, message.rows, command, () => (agentAccounts.forget(), hub.restartIdleHarnesses()));
         }
         return terminals.open(sub, message.sessionId, hub.cwdOf(message.sessionId), message.cols, message.rows);
       }

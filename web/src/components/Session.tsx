@@ -12,6 +12,7 @@ import {
   state,
 } from "../lib/store.ts";
 import { api } from "../lib/api.ts";
+import { UsagePanel } from "./Usage.tsx";
 import { Icon, type IconName } from "./Icon.tsx";
 import type { ApprovalPolicy } from "../../../shared/protocol.ts";
 import { basename } from "../lib/util.ts";
@@ -46,6 +47,7 @@ export function Session(props: { sessionId: string }) {
   const [terminalOpened, setTerminalOpened] = createSignal(false);
   const [previewOpened, setPreviewOpened] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const [usageOpen, setUsageOpen] = createSignal(false);
 
   createEffect(
     () => props.sessionId,
@@ -78,19 +80,24 @@ export function Session(props: { sessionId: string }) {
             <Show when={modelName()}>{(m) => <> · {m()}</>}</Show> · {summary()?.cwd}
           </div>
         </div>
-        <Show when={view()?.usage}>
-          {(u) => (
-            <div class="usage" title="Context used">
-              {Math.round((u().used / Math.max(u().size, 1)) * 100)}%
-              <Show when={u().cost}>{(c) => <span> · {c()}</span>}</Show>
-            </div>
-          )}
+        <Show when={view()?.usage || view()?.tokens}>
+          <button
+            class={["usage", { on: usageOpen() }]}
+            aria-label="Usage"
+            title="Context used · tap for usage and limits"
+            onClick={() => (setUsageOpen((v) => !v), setSettingsOpen(false))}
+          >
+            <Icon name="gauge" size={14} />
+            <Show when={view()?.usage} fallback={<span>usage</span>}>
+              {(u) => <span>{Math.round((u().used / Math.max(u().size, 1)) * 100)}%</span>}
+            </Show>
+          </button>
         </Show>
         <Show when={summary()}>
           <button
             class={["icon-btn", { on: settingsOpen() }]}
             aria-label="Session settings"
-            onClick={() => setSettingsOpen((o) => !o)}
+            onClick={() => (setSettingsOpen((o) => !o), setUsageOpen(false))}
           >
             <Icon name="sliders" size={18} />
           </button>
@@ -99,6 +106,9 @@ export function Session(props: { sessionId: string }) {
 
       <Show when={settingsOpen()}>
         <SettingsMenu sessionId={props.sessionId} onClose={() => setSettingsOpen(false)} />
+      </Show>
+      <Show when={usageOpen()}>
+        <UsagePanel sessionId={props.sessionId} onClose={() => setUsageOpen(false)} />
       </Show>
 
       <nav class="tabs" role="tablist">

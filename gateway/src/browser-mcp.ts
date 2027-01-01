@@ -17,6 +17,14 @@ const arg = (name: string) => {
 };
 const DIR = arg("dir");
 const CHROMIUM = arg("chromium") ?? process.env.MOBIVIBE_CHROMIUM ?? "chromium";
+/** ask = only when the user asks for one; auto = when the agent thinks it helps (Settings → Agents). */
+const MODE = arg("mode") === "auto" ? "auto" : "ask";
+const WHEN =
+  MODE === "ask"
+    ? "Only use this when the user asks for a screenshot, a video or a browser test of the app. Don't use it on your own to check your work. "
+    : "Use it when seeing the page really helps (a UI change you can't check otherwise, a flow to test), not after every small change: each screenshot adds to the conversation's size and cost. ";
+/** The longest side of the images the agent gets back (the saved files keep full size). */
+const AGENT_PX = 1024;
 if (!DIR) {
   console.error("usage: browser-mcp.ts --dir <captures folder>");
   process.exit(2);
@@ -69,6 +77,7 @@ const TOOLS = [
   {
     name: "browser_screenshot",
     description:
+      WHEN +
       "Open a page in a headless browser, optionally run steps (click, type, expect...), and take a screenshot. " +
       "Use it to check UI you built, and to show the user. You get the screenshot back, plus each step's result, " +
       "console errors and failed requests. The user sees it in the chat.",
@@ -81,6 +90,7 @@ const TOOLS = [
   {
     name: "browser_record",
     description:
+      WHEN +
       "Record a video of using a page in a headless browser: open it, run the steps at a watchable pace, and save an " +
       "MP4 the user can watch in the chat, like a test run. Use it to demonstrate or test a flow (sign up, checkout...). " +
       "Any failing step or expect is reported. You get the final screenshot back.",
@@ -164,7 +174,7 @@ async function callTool(name: string, args: Record<string, unknown>) {
     consoleErrors: [],
     at: new Date().toISOString(),
   };
-  const shots: { label: string; data: string }[] = [];
+  const shots: Shot[] = [];
 
   const page = await (await getBrowser()).newPage();
   try {
@@ -203,22 +213,21 @@ async function callTool(name: string, args: Record<string, unknown>) {
       await pace();
     }
 
-    const final = (await page.screenshot({ type: "png", fullPage: args.fullPage === true && !record })) as Uint8Array;
+    const final = await grab(page, "final", args.fullPage === true && !record);
     if (recorder) {
       await sleep(400);
       await recorder.stop();
       meta.files.push(await toMp4(raw, id));
     }
     const shotName = `${id}.png`;
-    writeFileSync(join(DIR!, shotName), final);
+    writeFileSync(join(DIR!, shotName), final.png);
     meta.files.push(shotName);
-    shots.push({ label: "final", data: Buffer.from(final).toString("base64") });
     shots.forEach((s, i) => {
-      if (s.label === "final") return;
       const file = `${id}-${i + 1}.png`;
-      writeFileSync(join(DIR!, file), Buffer.from(s.data, "base64"));
+      writeFileSync(join(DIR!, file), s.png);
       meta.files.push(file);
     });
+    shots.push(final);
   } finally {
     await page.close().catch(() => {});
   }
@@ -238,8 +247,9 @@ async function callTool(name: string, args: Record<string, unknown>) {
   return {
     content: [
       { type: "text", text: report },
-      // The agent sees the pages: the extra shots it asked for, and the final one.
-      ...shots.slice(-4).map((s) => ({ type: "image", data: s.data, mimeType: "image/png" })),
+      // The agent sees the page, small (images cost tokens for the rest of the conversation): the
+      // last two shots it asked for, and the final one.
+      ...shots.slice(-3).map((s) => ({ type: "image", data: s.small, mimeType: s.mime })),
     ],
     isError: !meta.passed,
   };
@@ -269,7 +279,40 @@ function target(t: string): string {
   return t.startsWith("text=") ? `::-p-text(${t.slice(5)})` : t;
 }
 
-async function runStep(page: Page, step: Step, shots: { label: string; data: string }[]): Promise<string | void> {
+interface Shot {
+  label: string;
+  /** Full size, saved for the user. */
+  png: Uint8Array;
+  /** A small copy (base64), for the agent. */
+  small: string;
+  mime: string;
+}
+
+/** A screenshot at full size for the user, and a small one for the agent. */
+async function grab(page: Page, label: string, fullPage = false): Promise<Shot> {
+  const png = (await page.screenshot({ type: "png", fullPage })) as Uint8Array;
+  return { label, png, ...(await shrink(png)) };
+}
+
+/** The agent's copy: a JPEG at most AGENT_PX on its longest side (ffmpeg), or the PNG without it. */
+function shrink(png: Uint8Array): Promise<{ small: string; mime: string }> {
+  return new Promise((resolve) => {
+    const fallback = { small: Buffer.from(png).toString("base64"), mime: "image/png" };
+    const ff = spawn(
+      "ffmpeg",
+      ["-v", "error", "-f", "png_pipe", "-i", "pipe:0", "-vf", `scale=${AGENT_PX}:${AGENT_PX}:force_original_aspect_ratio=decrease`, "-q:v", "5", "-f", "mjpeg", "pipe:1"],
+      { stdio: ["pipe", "pipe", "ignore"] },
+    );
+    const out: Buffer[] = [];
+    ff.stdout.on("data", (c: Buffer) => out.push(c));
+    ff.once("error", () => resolve(fallback));
+    ff.once("close", (code) => resolve(code === 0 && out.length ? { small: Buffer.concat(out).toString("base64"), mime: "image/jpeg" } : fallback));
+    ff.stdin.on("error", () => {});
+    ff.stdin.end(png);
+  });
+}
+
+async function runStep(page: Page, step: Step, shots: Shot[]): Promise<string | void> {
   if ("goto" in step) {
     await page.goto(step.goto, { waitUntil: "networkidle2", timeout: 30_000 });
   } else if ("click" in step) {
@@ -294,8 +337,7 @@ async function runStep(page: Page, step: Step, shots: { label: string; data: str
   } else if ("expectNot" in step) {
     if (await page.$(target(step.expectNot))) throw new Error(`${step.expectNot} is on the page`);
   } else if ("screenshot" in step) {
-    const data = (await page.screenshot({ type: "png", encoding: "base64" })) as string;
-    shots.push({ label: String(step.screenshot), data });
+    shots.push(await grab(page, String(step.screenshot)));
   } else {
     throw new Error(`unknown step ${JSON.stringify(step)}`);
   }

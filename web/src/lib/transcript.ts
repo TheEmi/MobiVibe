@@ -49,6 +49,8 @@ export interface SessionView {
   items: Item[];
   plan: PlanEntry[];
   usage: { used: number; size: number; cost: string | null } | null;
+  /** Tokens this session's turns used, added up from what the harness reports per turn. */
+  tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; turns: number } | null;
   commands: { name: string; description: string }[];
   /** Model, thinking level and other settings the harness offers. */
   configOptions: SessionConfigOption[];
@@ -58,7 +60,7 @@ export interface SessionView {
 }
 
 export function emptyView(): SessionView {
-  return { items: [], plan: [], usage: null, commands: [], configOptions: [], modes: null, lastSeq: 0 };
+  return { items: [], plan: [], usage: null, tokens: null, commands: [], configOptions: [], modes: null, lastSeq: 0 };
 }
 
 export function applyEvents(view: SessionView, events: SeqEvent[], reset: boolean): void {
@@ -66,6 +68,7 @@ export function applyEvents(view: SessionView, events: SeqEvent[], reset: boolea
     view.items = [];
     view.plan = [];
     view.usage = null;
+    view.tokens = null;
     view.lastSeq = 0;
   }
   for (const { seq, event } of events) {
@@ -96,6 +99,14 @@ function applyEvent(view: SessionView, event: GatewayEvent): void {
       return;
 
     case "turn_end":
+      if (event.usage) {
+        const t = (view.tokens ??= { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, turns: 0 });
+        t.input += event.usage.inputTokens;
+        t.output += event.usage.outputTokens;
+        t.cacheRead += event.usage.cachedReadTokens ?? 0;
+        t.cacheWrite += event.usage.cachedWriteTokens ?? 0;
+        t.turns += 1;
+      }
       if (event.stopReason !== "end_turn") items.push({ kind: "stop", reason: STOP_LABELS[event.stopReason] ?? event.stopReason });
       return;
 

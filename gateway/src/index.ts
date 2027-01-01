@@ -4,6 +4,8 @@ import { Secrets } from "./secrets.ts";
 import { Tailscale } from "./tailscale.ts";
 import { GitAccountsService } from "./git-accounts.ts";
 import { Captures } from "./captures.ts";
+import { AgentAccountsService } from "./agent-accounts.ts";
+import { Settings } from "./settings.ts";
 import { History } from "./history.ts";
 import { Hub } from "./hub.ts";
 import { Preview } from "./preview.ts";
@@ -21,6 +23,9 @@ const tailscale = new Tailscale(config.configDir, config.port, config.previewPor
 const gitAccounts = new GitAccountsService();
 const captures = new Captures(config.configDir, (key, capture) => hub.onCapture(key, capture));
 hub.captures = captures;
+const settings = new Settings(config.configDir);
+hub.browserTools = () => settings.get().browserTools;
+const agentAccounts = new AgentAccountsService();
 void tailscale.init().catch((error) => console.error(`[tailscale] ${(error as Error).message}`));
 const push = new Push(config.configDir, config.pushSubject);
 const preview = config.previewPort ? new Preview(config.host, config.previewPort, config.port, config.configDir) : null;
@@ -28,7 +33,7 @@ const voice = config.voice ? new Voice(config.configDir, config.voice) : null;
 hub.onAttention = ({ sessionId, kind, title, body }) => {
   void push.notify({ title, body, sessionId, tag: `${sessionId}:${kind}` });
 };
-const server = startServer(config, { hub, terminals, push, preview, voice, secrets, tailscale, gitAccounts, captures });
+const server = startServer(config, { hub, terminals, push, preview, voice, secrets, tailscale, gitAccounts, captures, agentAccounts, settings });
 
 server.on("listening", () => {
   const base = `http://${config.host.includes(":") ? `[${config.host}]` : config.host}:${config.port}`;

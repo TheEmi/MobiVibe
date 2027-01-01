@@ -33,13 +33,13 @@ export class Captures {
   }
 
   /** The MCP server that gives a session's agent the browser tools; none without a browser. */
-  mcpServers(key: string): McpServer[] {
-    if (!this.chromium || !KEY.test(key)) return [];
+  mcpServers(key: string, mode: "ask" | "auto" | "off"): McpServer[] {
+    if (!this.chromium || !KEY.test(key) || mode === "off") return [];
     return [
       {
         name: "mobivibe-browser",
         command: process.execPath,
-        args: [SCRIPT, "--dir", join(this.root, key), "--chromium", this.chromium],
+        args: [SCRIPT, "--dir", join(this.root, key), "--chromium", this.chromium, "--mode", mode],
         env: [],
       },
     ];

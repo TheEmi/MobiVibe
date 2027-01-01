@@ -4,12 +4,14 @@ import { connection, refreshHarnesses, showError, state, terminal } from "../lib
 import { ago } from "../lib/util.ts";
 import {
   LOGIN_TERMINAL,
+  type AppSettings,
   type GitAccounts,
   type HarnessInfo,
   type SecretInfo,
   type TailscaleStatus,
 } from "../../../shared/protocol.ts";
 import { Icon } from "./Icon.tsx";
+import { AgentAccountsList } from "./Usage.tsx";
 
 const TerminalPanel = lazy(() => import("./TerminalPanel.tsx"));
 
@@ -181,6 +183,10 @@ export function Settings(props: { onClose: () => void }) {
             )}
           </For>
         </section>
+
+        <AgentAccountsList />
+
+        <BrowserToolsSetting />
 
         <Show when={loginable().length > 0}>
           <section>
@@ -793,5 +799,33 @@ function CopyText(props: { text: string; label?: string }) {
       <Icon name={done() ? "check" : "copy"} size={15} />
       {props.label ? ` ${done() ? "Copied" : props.label}` : ""}
     </button>
+  );
+}
+
+/** When the agents may use their browser tools (screenshots, videos, app tests). */
+function BrowserToolsSetting() {
+  const [settings, setSettings] = createSignal<AppSettings | null>(null);
+  onSettled(() => void api.settings(connection()).then(setSettings, showError));
+  const change = (browserTools: AppSettings["browserTools"]) =>
+    void api.setSettings(connection(), { browserTools }).then(setSettings, showError);
+
+  return (
+    <section>
+      <h3>Screenshots and videos</h3>
+      <p class="small muted">
+        When agents may open your app in a browser to take screenshots, record videos and test it. Each screenshot the
+        agent looks at adds roughly 600 to 900 tokens to the conversation.
+      </p>
+      <Show when={settings()}>
+        {(s) => (
+          <select aria-label="When agents take screenshots" value={s().browserTools} onChange={(e) => change(e.currentTarget.value as AppSettings["browserTools"])}>
+            <option value="ask">Only when I ask for one</option>
+            <option value="auto">When the agent thinks it helps</option>
+            <option value="off">Never (no browser tools)</option>
+          </select>
+        )}
+      </Show>
+      <span class="small muted">Applies to sessions started or reopened after the change.</span>
+    </section>
   );
 }

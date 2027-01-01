@@ -19,6 +19,7 @@ import { Harness, type HarnessEvents } from "./harness.ts";
 import type { History, SessionMeta } from "./history.ts";
 import type {
   Capture,
+  TurnUsage,
   ApprovalPolicy,
   Attachment,
   GatewayEvent,
@@ -266,6 +267,8 @@ export class Hub implements HarnessEvents {
   private readonly checkpoints: Checkpoints;
   /** Set once: the agents' browser tools and what they capture. */
   captures: Captures | null = null;
+  /** When agents may use the browser tools (from the settings). */
+  browserTools: () => "ask" | "auto" | "off" = () => "ask";
 
   /** Folders no tool call is ever auto-approved in (the gateway's own config). */
   private readonly protectedDirs: string[];
@@ -509,7 +512,7 @@ export class Hub implements HarnessEvents {
       const response = await harness.request((agent) =>
         agent.request(methods.agent.session.prompt, { sessionId, prompt }),
       );
-      session.push({ kind: "turn_end", stopReason: response.stopReason, at: Date.now() });
+      session.push({ kind: "turn_end", stopReason: response.stopReason, at: Date.now(), ...turnUsage(response) });
       if (response.stopReason !== "cancelled") {
         this.attention({
           sessionId,
@@ -761,7 +764,7 @@ export class Hub implements HarnessEvents {
   // ---- helpers -------------------------------------------------------------
 
   private mcpServers(captures: string) {
-    const servers = this.captures?.mcpServers(captures) ?? [];
+    const servers = this.captures?.mcpServers(captures, this.browserTools()) ?? [];
     return servers;
   }
 
@@ -885,4 +888,20 @@ export function errorMessage(error: unknown): string {
   if (error instanceof Error) return detail && detail !== error.message ? `${error.message}: ${detail}` : error.message;
   if (error && typeof error === "object" && "message" in error) return String(error.message);
   return String(error);
+}
+
+/** The tokens a prompt response reports (an unstable ACP field some harnesses send). */
+function turnUsage(response: unknown): { usage?: TurnUsage } {
+  const u = (response as { usage?: Record<string, unknown> } | null)?.usage;
+  if (!u || typeof u.totalTokens !== "number") return {};
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+  return {
+    usage: {
+      inputTokens: n(u.inputTokens) ?? 0,
+      outputTokens: n(u.outputTokens) ?? 0,
+      totalTokens: u.totalTokens,
+      ...(n(u.cachedReadTokens) ? { cachedReadTokens: n(u.cachedReadTokens) } : {}),
+      ...(n(u.cachedWriteTokens) ? { cachedWriteTokens: n(u.cachedWriteTokens) } : {}),
+    },
+  };
 }

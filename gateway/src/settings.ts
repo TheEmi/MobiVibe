@@ -1,0 +1,39 @@
+// App-wide choices made in the settings screen (not secrets: those are in secrets.ts).
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { AppSettings } from "../../shared/protocol.ts";
+
+const DEFAULTS: AppSettings = { browserTools: "ask" };
+
+export class Settings {
+  private readonly path: string;
+  private values: AppSettings;
+
+  constructor(configDir: string) {
+    this.path = join(configDir, "settings.json");
+    let saved: Partial<AppSettings> = {};
+    if (existsSync(this.path)) {
+      try {
+        saved = JSON.parse(readFileSync(this.path, "utf8"));
+      } catch (error) {
+        console.error(`settings.json is unreadable: ${(error as Error).message}`);
+      }
+    }
+    this.values = { ...DEFAULTS, ...saved };
+  }
+
+  get(): AppSettings {
+    return { ...this.values };
+  }
+
+  set(change: Partial<AppSettings>): AppSettings {
+    if (change.browserTools !== undefined) {
+      if (!["ask", "auto", "off"].includes(change.browserTools)) throw new Error("browserTools is ask, auto or off");
+      this.values.browserTools = change.browserTools;
+    }
+    const tmp = `${this.path}.tmp`;
+    writeFileSync(tmp, JSON.stringify(this.values, null, 2) + "\n", { mode: 0o600 });
+    renameSync(tmp, this.path);
+    return this.get();
+  }
+}

@@ -2,6 +2,8 @@ import type {
   CreateSessionBody,
   DirListing,
   Capture,
+  AgentAccounts,
+  AppSettings,
   FileContent,
   FileListing,
   GitResult,
@@ -91,6 +93,10 @@ export const api = {
   continueSession: (c: Connection, sessionId: string) => call<SessionSummary>(c, "/api/sessions/continue", { sessionId }),
   closeSession: (c: Connection, sessionId: string) =>
     call<{ deleted: boolean }>(c, "/api/sessions/close", { sessionId }),
+  settings: (c: Connection) => call<AppSettings>(c, "/api/settings"),
+  setSettings: (c: Connection, change: Partial<AppSettings>) => call<AppSettings>(c, "/api/settings", change),
+  agentAccounts: (c: Connection, refresh = false) =>
+    call<AgentAccounts[]>(c, `/api/agent-accounts${refresh ? "?refresh=1" : ""}`),
   captures: (c: Connection, sessionId: string) => call<Capture[]>(c, `/api/captures?${query({ sessionId })}`),
   /** A capture's file as a blob URL (media elements can't send the token). Revoke it when done. */
   captureFile: async (c: Connection, sessionId: string, name: string): Promise<string> => {

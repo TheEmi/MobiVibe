@@ -75,8 +75,8 @@ export type GatewayEvent =
   | { kind: "prompt"; text: string; attachments?: string[]; at: number }
   /** The session's settings (model, thinking level, ...) and modes, when they change. */
   | { kind: "config"; configOptions: SessionConfigOption[]; modes: SessionModeState | null }
-  /** A prompt turn finished. */
-  | { kind: "turn_end"; stopReason: StopReason; at: number }
+  /** A prompt turn finished, with the tokens it used when the harness says. */
+  | { kind: "turn_end"; stopReason: StopReason; at: number; usage?: TurnUsage }
   /** The harness asks for permission to run a tool call. */
   | { kind: "permission"; requestId: string; toolCall: ToolCallUpdate; options: PermissionOption[] }
   /** A permission request was answered (optionId null = cancelled); `auto` when the session's approval policy did it. */
@@ -94,6 +94,44 @@ export type GatewayEvent =
   | { kind: "capture"; capture: Capture }
   /** Something went wrong (harness exited, prompt failed, ...). */
   | { kind: "error"; message: string; at: number };
+
+/** App-wide settings. */
+export interface AppSettings {
+  /**
+   * The agents' browser tools (screenshots, videos): ask = only when you ask for one,
+   * auto = whenever the agent thinks it helps, off = not offered. New and reopened sessions.
+   */
+  browserTools: "ask" | "auto" | "off";
+}
+
+/** Tokens a turn used, as the harness reports them. */
+export interface TurnUsage {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  cachedReadTokens?: number;
+  cachedWriteTokens?: number;
+}
+
+/** An agent's accounts and keys, and its subscription limits, for the settings and the usage panel. */
+export interface AgentAccounts {
+  harnessId: string;
+  /** Signed-in accounts (subscriptions) and keys it sees. */
+  accounts: { provider: string; label: string; kind: "login" | "key" }[];
+  /** Subscription limits: how much of each window is used. */
+  limits: {
+    provider: string;
+    account: string | null;
+    label: string;
+    /** 0..1 */
+    used: number | null;
+    resetsAt: number | null;
+    status: "ok" | "warning" | "exhausted" | "unknown";
+  }[];
+  plan: string | null;
+  error: string | null;
+  checkedAt: number;
+}
 
 /** A screenshot or video an agent took with its browser tools, with the steps it ran. */
 export interface Capture {
