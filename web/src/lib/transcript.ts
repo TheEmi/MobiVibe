@@ -11,7 +11,8 @@ import type {
   ToolKind,
 } from "@agentclientprotocol/sdk";
 import type {
-  Capture, ChangedFile, GatewayEvent, PermissionOption, SeqEvent } from "../../../shared/protocol.ts";
+  Capture,
+  ReviewFinding, ChangedFile, GatewayEvent, PermissionOption, SeqEvent } from "../../../shared/protocol.ts";
 
 export type Item =
   | { kind: "user"; text: string; attachments: string[] }
@@ -42,6 +43,15 @@ export type Item =
   | { kind: "rewind"; to: string; from: string; files: ChangedFile[] }
   | { kind: "continued"; fromSessionId: string; title: string | null }
   | { kind: "capture"; capture: Capture }
+  | {
+      kind: "review";
+      id: string;
+      status: "running" | "done" | "failed";
+      findings: ReviewFinding[];
+      summary: string | null;
+      reviewer: string | null;
+      error: string | null;
+    }
   | { kind: "notice"; severity: "info" | "warning" | "error"; text: string }
   | { kind: "stop"; reason: string };
 
@@ -49,6 +59,8 @@ export interface SessionView {
   items: Item[];
   plan: PlanEntry[];
   usage: { used: number; size: number; cost: string | null } | null;
+  /** The latest finished agent review: its findings show in the Review view. */
+  lastReview: { id: string; findings: ReviewFinding[]; summary: string | null; reviewer: string | null } | null;
   /** Tokens this session's turns used, added up from what the harness reports per turn. */
   tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; turns: number } | null;
   commands: { name: string; description: string }[];
@@ -60,7 +72,7 @@ export interface SessionView {
 }
 
 export function emptyView(): SessionView {
-  return { items: [], plan: [], usage: null, tokens: null, commands: [], configOptions: [], modes: null, lastSeq: 0 };
+  return { items: [], plan: [], usage: null, tokens: null, lastReview: null, commands: [], configOptions: [], modes: null, lastSeq: 0 };
 }
 
 export function applyEvents(view: SessionView, events: SeqEvent[], reset: boolean): void {
@@ -69,6 +81,7 @@ export function applyEvents(view: SessionView, events: SeqEvent[], reset: boolea
     view.plan = [];
     view.usage = null;
     view.tokens = null;
+    view.lastReview = null;
     view.lastSeq = 0;
   }
   for (const { seq, event } of events) {
@@ -149,6 +162,24 @@ function applyEvent(view: SessionView, event: GatewayEvent): void {
     case "capture":
       items.push({ kind: "capture", capture: event.capture });
       return;
+
+    case "review": {
+      // Updates to the same review replace its card's contents.
+      const existing = items.find((i): i is Extract<Item, { kind: "review" }> => i.kind === "review" && i.id === event.id);
+      const next = {
+        kind: "review" as const,
+        id: event.id,
+        status: event.status,
+        findings: event.findings ?? [],
+        summary: event.summary ?? null,
+        reviewer: event.reviewer ?? null,
+        error: event.error ?? null,
+      };
+      if (existing) Object.assign(existing, next);
+      else items.push(next);
+      view.lastReview = event.status === "done" ? next : view.lastReview;
+      return;
+    }
 
     case "update":
       break;

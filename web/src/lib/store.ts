@@ -52,6 +52,9 @@ export function openSessionView(sessionId: string | null): void {
 /** On phones the session list is a drawer over the screen. */
 export const [drawerOpen, setDrawerOpen] = createSignal(false);
 
+/** Ask a session's view to show a tab (and, for the Git tab, one of its views). */
+export const [tabRequest, requestTab] = createSignal<{ sessionId: string; tab: string; view?: string; at: number } | null>(null);
+
 window.addEventListener("hashchange", () => {
   setActiveSession(routeSession());
   sendPresence();

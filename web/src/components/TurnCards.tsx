@@ -1,7 +1,7 @@
-import { createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { api } from "../lib/api.ts";
 import type { Item } from "../lib/transcript.ts";
-import { connection, openSessionView, rewindTo, showError, state } from "../lib/store.ts";
+import { connection, openSessionView, requestTab, rewindTo, showError, state } from "../lib/store.ts";
 import type { ChangedFile } from "../../../shared/protocol.ts";
 import { UnifiedDiff } from "./UnifiedDiff.tsx";
 import { Icon } from "./Icon.tsx";
@@ -75,6 +75,52 @@ export function ContinuedCard(props: { item: Extract<Item, { kind: "continued" }
         </button>
       </Show>
       . The agent gets that conversation with your first message.
+    </div>
+  );
+}
+
+/** An agent's review of the session's changes: the findings, and a way to them in the Git tab. */
+export function ReviewCard(props: { sessionId: string; item: Extract<Item, { kind: "review" }> }) {
+  const counts = createMemo(() => {
+    const c: Record<string, number> = {};
+    for (const f of props.item.findings) c[f.severity ?? "note"] = (c[f.severity ?? "note"] ?? 0) + 1;
+    return Object.entries(c).map(([k, n]) => `${n} ${k}${n === 1 || k === "risk" || k === "nit" ? "" : "s"}`);
+  });
+  return (
+    <div class={["notice", props.item.status === "failed" ? "warning" : "info", "review-card"]}>
+      <Switch>
+        <Match when={props.item.status === "running"}>
+          <span class="dot running" /> An agent is reviewing the changes…
+        </Match>
+        <Match when={props.item.status === "failed"}>Review failed: {props.item.error}</Match>
+        <Match when={props.item.status === "done"}>
+          <div>
+            <b>{props.item.reviewer ?? "Agent"} review</b>
+            {counts().length ? `: ${counts().join(", ")}` : ": nothing to flag"}
+          </div>
+          <Show when={props.item.summary}>
+            <div class="small">{props.item.summary}</div>
+          </Show>
+          <Show when={props.item.findings.length}>
+            <ul class="findings small">
+              <For each={props.item.findings.slice(0, 5)}>
+                {(f) => (
+                  <li class={`sev-${f.severity ?? "risk"}`}>
+                    <code>
+                      {f.path}
+                      {f.line ? `:${f.line}` : ""}
+                    </code>{" "}
+                    {f.text}
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
+          <button class="link-btn" onClick={() => requestTab({ sessionId: props.sessionId, tab: "git", view: "review", at: Date.now() })}>
+            Open in Review
+          </button>
+        </Match>
+      </Switch>
     </div>
   );
 }

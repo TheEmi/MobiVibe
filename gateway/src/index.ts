@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { Checkpoints } from "./checkpoints.ts";
 import { loadConfig, setAgentEnv } from "./config.ts";
 import { Secrets } from "./secrets.ts";
@@ -25,6 +26,8 @@ const captures = new Captures(config.configDir, (key, capture) => hub.onCapture(
 hub.captures = captures;
 const settings = new Settings(config.configDir);
 hub.browserTools = () => settings.get().browserTools;
+hub.defaults = () => settings.get();
+hub.worktreesDir = join(config.configDir, "worktrees");
 const agentAccounts = new AgentAccountsService();
 void tailscale.init().catch((error) => console.error(`[tailscale] ${(error as Error).message}`));
 const push = new Push(config.configDir, config.pushSubject);

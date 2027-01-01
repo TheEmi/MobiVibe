@@ -7,7 +7,7 @@ import type { Attachment } from "../../../shared/protocol.ts";
 import { Markdown } from "./Markdown.tsx";
 import { PermissionCard } from "./PermissionCard.tsx";
 import { ToolCard } from "./ToolCard.tsx";
-import { CheckpointCard, ContinuedCard, RewindCard } from "./TurnCards.tsx";
+import { CheckpointCard, ContinuedCard, ReviewCard, RewindCard } from "./TurnCards.tsx";
 import { CaptureCard } from "./CaptureCard.tsx";
 import { Icon } from "./Icon.tsx";
 
@@ -251,6 +251,9 @@ export function ChatPanel(props: { sessionId: string }) {
                     {(it) => <RewindCard sessionId={props.sessionId} item={it()} />}
                   </Match>
                   <Match when={item.kind === "continued" ? item : null}>{(it) => <ContinuedCard item={it()} />}</Match>
+                  <Match when={item.kind === "review" ? item : null}>
+                    {(it) => <ReviewCard sessionId={props.sessionId} item={it()} />}
+                  </Match>
                   <Match when={item.kind === "capture" ? item : null}>
                     {(it) => <CaptureCard sessionId={props.sessionId} capture={it().capture} />}
                   </Match>

@@ -171,6 +171,40 @@ Auto-approved requests still show in the transcript.
 Approvals are a guardrail, not a sandbox: agents run as your user. For real isolation, run
 the agents in a VM or container (see below).
 
+### Branches, reviews and pull requests
+
+In a git repository, a session works **on its own branch** by default: the gateway makes a git
+worktree for it under `~/.config/mobivibe/worktrees/`, on a branch named `mobivibe/<id>`, starting
+from whatever branch your project folder has checked out. Your folder isn't touched and several
+sessions can work on one repository at once. **Bring my uncommitted changes** (in New session)
+copies your uncommitted work into the worktree. Files git ignores (`node_modules`, `.env`, build
+output) aren't there, so the agent is told to install dependencies first. To have sessions work
+right in the project folder instead, pick that in New session or make it the default in
+**Settings → Git**. Folders that aren't git repositories always work in place.
+
+The **Git** tab has these views:
+
+- **Review**: everything the session changed, compared with the branch it started from. Tap a line
+  to leave a comment, then **Send comments to the agent**. **Undo this** reverts one change (a
+  hunk), and the arrow reverts a whole file. **Ask an agent to review** has a second agent (the same
+  harness) read the diff and report bugs and risks. It can't change anything, and its findings show
+  on the lines and in the chat. Turn on **Review each turn** in the session's settings, or by default
+  in Settings → Git, to have it run after every turn that changes files.
+- **Commit**: staging, commit, push.
+- **History**: the log; tap a commit for its diff, or **Revert** it.
+- **Branches**: branches with ahead/behind counts, pull, fetch, stash, and switching or creating
+  branches (in sessions that work in place).
+- **Finish…** (sessions on their own branch): **Squash** or **Merge** into the branch they started
+  from, **Open a pull request**, **Keep the branch** or **Discard**. Merging only ever moves that
+  branch forward: if it changed the same lines meanwhile, nothing happens and you can ask the agent
+  to merge and resolve it. A pull request is opened with the GitHub CLI when it's signed in (see
+  Settings → Git); its checks and comments show in the **Pull request** view, with buttons that send
+  a failing check or a comment to the agent. For other hosts the branch is pushed and you open the
+  request on the host's website.
+
+Deleting a session removes its worktree and keeps its work, committed, on its branch. A branch with
+nothing new on it is deleted too.
+
 ### Usage
 
 The gauge in a session's header shows how full the model's context is; tap it for the tokens
@@ -330,6 +364,7 @@ can't work out (it defaults to the gateway's host on `previewPort`). `voice.lang
 | `gateway/src/terminals.ts` | One shell per session (node-pty), with replay on reconnect |
 | `gateway/src/push.ts` | Web Push keys, subscriptions, sending |
 | `gateway/src/history.ts` | Sessions and their event logs on disk |
+| `gateway/src/versioning.ts` | Worktrees per session, reviews, finishing, pull requests, history and branches |
 | `gateway/src/checkpoints.ts` | Folder snapshots around each turn, diffs, rewinds |
 | `gateway/src/preview.ts` | Finds local dev servers; the preview proxy |
 | `gateway/src/voice.ts` | Dictation: TinyASR download and streams (`voice-worker.ts` runs it) |
@@ -348,7 +383,9 @@ can't work out (it defaults to the gateway's host on `previewPort`). `voice.lang
 - Model, thinking level and mode switching, from whatever the harness offers
 - Attach images and text files to prompts (picker or paste)
 - Files tab: browse and read the session's folder, Markdown rendered
-- Git tab: changes, diffs, stage/unstage, commit, push
+- Git tab: review with line comments for the agent, undo per file or hunk, an agent reviewer,
+  commit and push, history and revert, branches, pull, fetch, stash
+- A branch (git worktree) per session; merge, squash, pull request, keep or discard it when done
 - What each turn changed, with diffs, and undo per turn
 - Auto-approve rules per session
 - Preview tab: the app being built, through the gateway, with hot reload
@@ -361,7 +398,6 @@ can't work out (it defaults to the gateway's host on `previewPort`). `voice.lang
 
 ## Next
 
-- A git worktree per session, so several agents can work on one repo
 - A New project flow: templates, git init, AGENTS.md, first prompt
 - Firebase Cloud Messaging, for Android notifications with the app closed
 - iOS build (needs a Mac)

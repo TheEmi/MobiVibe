@@ -347,7 +347,8 @@ async function listeningPorts(): Promise<Omit<PreviewPort, "inSession">[]> {
   }
   if (sockets.size === 0) return [];
 
-  const found = new Map<number, Omit<PreviewPort, "inSession">>();
+  // null: a port we know isn't an app to preview.
+  const found = new Map<number, Omit<PreviewPort, "inSession"> | null>();
   const pids = (await readdir("/proc").catch(() => [] as string[])).filter((name) => /^\d+$/.test(name));
   for (const pid of pids) {
     if (found.size === sockets.size) break;
@@ -364,6 +365,10 @@ async function listeningPorts(): Promise<Omit<PreviewPort, "inSession">[]> {
         readlink(`/proc/${pid}/cwd`).catch(() => null),
       ]);
       const argv = cmdline.split("\0").filter(Boolean);
+      if (notAnApp(argv, comm.trim())) {
+        found.set(port, null);
+        continue;
+      }
       found.set(port, {
         port,
         // The program's own name; comm can be a thread name (Node's is "node-MainThread").
@@ -374,7 +379,23 @@ async function listeningPorts(): Promise<Omit<PreviewPort, "inSession">[]> {
       });
     }
   }
-  return [...found.values()];
+  return [...found.values()].filter((p): p is Omit<PreviewPort, "inSession"> => p !== null);
+}
+
+/** Agent programs: their own ports are internal (a dev server an agent starts is its own process). */
+const AGENT_PROGRAMS = new Set(["omp", "opencode", "claude", "codex", "gemini", "cursor-agent", "aider", "goose"]);
+
+/**
+ * Listeners that are never an app being built: automated browsers (the agents' browser tools,
+ * test runners: DevTools ports) and the agent programs themselves.
+ */
+function notAnApp(argv: string[], comm: string): boolean {
+  // Chromium rewrites argv into one string: look at the words either way.
+  const words = argv.flatMap((a) => a.split(" "));
+  if (words.some((w) => /^--(remote-debugging-(port|pipe)|headless|type=)/.test(w))) return true;
+  if (words.some((w) => /browser-mcp\.ts$/.test(w))) return true;
+  const program = (words[0] ?? comm).split("/").pop() ?? "";
+  return AGENT_PROGRAMS.has(program) || AGENT_PROGRAMS.has(comm);
 }
 
 /** Bound to loopback or to every address (not to another machine's interface). */

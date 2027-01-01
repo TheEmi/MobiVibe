@@ -64,13 +64,13 @@ interface RunResult {
  */
 const SAFE_GIT = ["-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never"];
 
-function git(cwd: string, args: string[], timeout = 60_000): Promise<RunResult> {
+export function git(cwd: string, args: string[], timeout = 60_000, env: Record<string, string> = {}): Promise<RunResult> {
   return new Promise((done) => {
     execFile(
       "git",
       [...SAFE_GIT, ...args],
       // Never wait on a credential prompt: there is no terminal to answer it.
-      { cwd, timeout, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } },
+      { cwd, timeout, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, ...env, GIT_TERMINAL_PROMPT: "0" } },
       (error, stdout, stderr) => {
         const code = error ? (typeof error.code === "number" ? error.code : 1) : 0;
         done({ code, stdout: String(stdout), stderr: String(stderr) || (error && !stderr ? error.message : "") });

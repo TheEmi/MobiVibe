@@ -3,7 +3,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AppSettings } from "../../shared/protocol.ts";
 
-const DEFAULTS: AppSettings = { browserTools: "ask" };
+const DEFAULTS: AppSettings = { browserTools: "ask", sessionMode: "worktree", autoReview: false };
 
 export class Settings {
   private readonly path: string;
@@ -31,6 +31,11 @@ export class Settings {
       if (!["ask", "auto", "off"].includes(change.browserTools)) throw new Error("browserTools is ask, auto or off");
       this.values.browserTools = change.browserTools;
     }
+    if (change.sessionMode !== undefined) {
+      if (!["worktree", "inplace"].includes(change.sessionMode)) throw new Error("sessionMode is worktree or inplace");
+      this.values.sessionMode = change.sessionMode;
+    }
+    if (change.autoReview !== undefined) this.values.autoReview = change.autoReview === true;
     const tmp = `${this.path}.tmp`;
     writeFileSync(tmp, JSON.stringify(this.values, null, 2) + "\n", { mode: 0o600 });
     renameSync(tmp, this.path);

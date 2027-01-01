@@ -17,6 +17,8 @@ export function Sidebar(props: { onNew: () => void; onSettings: () => void }) {
   const matches = createMemo(() => {
     const q = query().trim().toLowerCase();
     return [...state.sessions]
+      // Agent reviews are shown in the session they review.
+      .filter((s) => !s.reviewOf)
       .filter((s) => !q || `${s.title ?? ""} ${s.cwd} ${s.harnessId}`.toLowerCase().includes(q))
       .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
   });
@@ -50,13 +52,16 @@ export function Sidebar(props: { onNew: () => void; onSettings: () => void }) {
           <Show when={s.running}>
             <span class="dot running" />
           </Show>
-          <span class="session-title">{s.title || basename(s.cwd)}</span>
+          <span class="session-title">{s.title || basename(s.workspace?.repo ?? s.cwd)}</span>
           <Show when={s.pendingPermissions > 0}>
             <span class="badge">{s.pendingPermissions}</span>
           </Show>
         </div>
         <div class="session-meta">
-          {s.harnessId} · {basename(s.cwd)}
+          {s.harnessId} · {basename(s.workspace?.repo ?? s.cwd)}
+          <Show when={s.workspace && !s.workspace.finished}>
+            {" "}· <Icon name="git-branch" size={11} /> {s.workspace!.branch.replace(/^mobivibe\//, "")}
+          </Show>
           <Show when={s.updatedAt}>{(at) => <> · {ago(at())}</>}</Show>
         </div>
       </button>

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   methods,
@@ -14,11 +14,25 @@ import {
 } from "@agentclientprotocol/sdk";
 import type { Checkpoints } from "./checkpoints.ts";
 import type { Captures } from "./captures.ts";
+import {
+  createWorktree,
+  finish,
+  openPullRequest,
+  removeWorktree,
+  repoRoot,
+  review,
+  shelveWorktree,
+} from "./versioning.ts";
 import type { HarnessDef } from "./config.ts";
 import { Harness, type HarnessEvents } from "./harness.ts";
 import type { History, SessionMeta } from "./history.ts";
 import type {
   Capture,
+  FinishAction,
+  Review,
+  ReviewFinding,
+  SessionMode,
+  SessionWorkspace,
   TurnUsage,
   ApprovalPolicy,
   Attachment,
@@ -76,6 +90,11 @@ class Session {
   approvals: ApprovalPolicy = "ask";
   /** Its captures folder's name. */
   captures: string;
+  workspace: SessionWorkspace | null;
+  autoReview: boolean;
+  readonly reviewOf: string | null;
+  /** A reviewer is looking at this session's changes now. */
+  reviewing = false;
   live = true;
   running = false;
   /** While a harness replays a session's history on reopen: we have it already. */
@@ -108,6 +127,9 @@ class Session {
     this.updatedAt = meta.updatedAt;
     this.approvals = meta.approvals;
     this.captures = meta.captures ?? randomUUID();
+    this.workspace = meta.workspace ?? null;
+    this.autoReview = meta.autoReview ?? false;
+    this.reviewOf = meta.reviewOf ?? null;
     this.history = history;
     this.loaded = !saved;
     this.live = !saved;
@@ -123,6 +145,9 @@ class Session {
       updatedAt: this.updatedAt,
       approvals: this.approvals,
       captures: this.captures,
+      workspace: this.workspace,
+      autoReview: this.autoReview,
+      reviewOf: this.reviewOf,
     };
   }
 
@@ -143,6 +168,9 @@ class Session {
       pendingPermissions: this.pending.size,
       accepts: { images: Boolean(this.promptCaps.image), files: true },
       approvals: this.approvals,
+      workspace: this.workspace,
+      autoReview: this.autoReview,
+      reviewOf: this.reviewOf,
     };
   }
 
@@ -160,6 +188,11 @@ class Session {
   }
 
   /** Whether nothing was ever asked in this session. */
+  /** The project folder, for people: a worktree session's repository rather than its worktree. */
+  get place(): string {
+    return this.workspace?.repo ?? this.cwd;
+  }
+
   get empty(): boolean {
     this.load();
     return !this.events.some((e) => ["prompt", "continued", "capture"].includes(e.event.kind));
@@ -267,6 +300,10 @@ export class Hub implements HarnessEvents {
   private readonly checkpoints: Checkpoints;
   /** Set once: the agents' browser tools and what they capture. */
   captures: Captures | null = null;
+  /** Where the worktrees of sessions with their own branch go. */
+  worktreesDir = "";
+  /** The app settings: defaults for new sessions. */
+  defaults: () => { sessionMode: SessionMode; autoReview: boolean } = () => ({ sessionMode: "inplace", autoReview: false });
   /** When agents may use the browser tools (from the settings). */
   browserTools: () => "ask" | "auto" | "off" = () => "ask";
 
@@ -280,6 +317,11 @@ export class Hub implements HarnessEvents {
     this.protectedDirs = protectedDirs.map((d) => realish(d));
     // Everything from earlier runs is history until reopened.
     for (const meta of history.list()) {
+      // A review the gateway stopped in the middle of: nobody will read it.
+      if (meta.reviewOf) {
+        history.delete(meta.sessionId);
+        continue;
+      }
       this.sessions.set(meta.sessionId, new Session({ ...meta, approvals: meta.approvals ?? "ask" }, history, true));
     }
   }
@@ -348,24 +390,67 @@ export class Hub implements HarnessEvents {
 
   // ---- session lifecycle -------------------------------------------------
 
-  async createSession(harnessId: string, cwd: string, approvals: ApprovalPolicy = "ask"): Promise<SessionSummary> {
+  async createSession(
+    harnessId: string,
+    cwd: string,
+    approvals: ApprovalPolicy = "ask",
+    options: {
+      mode?: SessionMode;
+      includeChanges?: boolean;
+      autoReview?: boolean;
+      reviewOf?: string;
+      /** Carry on in an existing worktree (continuing a session). */
+      workspace?: SessionWorkspace | null;
+    } = {},
+  ): Promise<SessionSummary> {
     const harness = this.harness(harnessId);
     const captures = randomUUID();
-    const response = await harness.request((agent) =>
-      agent.request(methods.agent.session.new, { cwd, mcpServers: this.mcpServers(captures) }),
-    );
+
+    // Its own branch, in a worktree, when asked and the folder is in a git repository.
+    let workspace = options.workspace ?? null;
+    let runCwd = cwd;
+    let made = false;
+    if (!workspace && (options.mode ?? this.defaults().sessionMode) === "worktree" && !options.reviewOf) {
+      const repo = await repoRoot(cwd);
+      if (repo) {
+        const created = await createWorktree(this.worktreesDir, cwd, repo, options.includeChanges === true);
+        workspace = created.workspace;
+        runCwd = created.cwd;
+        made = true;
+      }
+    }
+
+    let response;
+    try {
+      response = await harness.request((agent) =>
+        agent.request(methods.agent.session.new, { cwd: runCwd, mcpServers: options.reviewOf ? [] : this.mcpServers(captures) }),
+      );
+    } catch (error) {
+      if (made && workspace) await removeWorktree(workspace, true).catch(() => {});
+      throw error;
+    }
     const session = new Session(
       {
         sessionId: response.sessionId,
         harnessId,
-        cwd,
+        cwd: runCwd,
         title: null,
         updatedAt: new Date().toISOString(),
         approvals: checkPolicy(approvals),
         captures,
+        workspace,
+        autoReview: options.autoReview ?? (options.reviewOf ? false : this.defaults().autoReview),
+        reviewOf: options.reviewOf ?? null,
       },
       this.history,
     );
+    if (made && workspace) {
+      session.note =
+        `[Context from MobiVibe: you're working in a git worktree, a separate copy of the project on its own branch ` +
+        `(${workspace.branch}, from ${workspace.base}), so the user's folder and other sessions aren't affected. ` +
+        `Files git ignores, like node_modules or build output, aren't here yet: install dependencies before running ` +
+        `the project. You may commit as you go; the user merges the branch when they're done.]`;
+    }
     session.save(true);
     session.promptCaps = (await harness.agent()).init.agentCapabilities?.promptCapabilities ?? {};
     session.configOptions = response.configOptions ?? [];
@@ -444,7 +529,13 @@ export class Hub implements HarnessEvents {
   async continueSession(sessionId: string): Promise<SessionSummary> {
     const old = this.session(sessionId);
     old.load();
-    const summary = await this.createSession(old.harnessId, old.cwd, old.approvals);
+    // A worktree session carries on in the same worktree, if it's still there.
+    const workspace = old.workspace && !old.workspace.finished && existsSync(old.workspace.dir) ? old.workspace : null;
+    const summary = await this.createSession(old.harnessId, old.cwd, old.approvals, {
+      workspace,
+      mode: workspace ? "worktree" : "inplace",
+      autoReview: old.autoReview,
+    });
     const next = this.session(summary.sessionId);
     next.title = old.title ? `${old.title.replace(/ \(continued\)$/, "")} (continued)` : null;
     next.note =
@@ -491,7 +582,126 @@ export class Hub implements HarnessEvents {
     this.sessions.delete(sessionId);
     this.history.delete(sessionId);
     this.captures?.remove(session.captures);
+    // Its worktree goes, its work stays on its branch (committed); an empty branch goes too.
+    // Unless another session carries on in the same worktree.
+    const ws = session.workspace;
+    if (ws && !ws.finished && ![...this.sessions.values()].some((s) => s.workspace?.dir === ws.dir)) {
+      void shelveWorktree(ws).catch((error) => console.error(`worktree ${ws.dir}: ${errorMessage(error)}`));
+    }
     this.broadcastSessions();
+  }
+
+  // ---- versions: finishing, pull requests, reviews ---------------------------
+
+  /** The folder git commands for this session run in: its worktree, or its repository. */
+  async gitRoot(sessionId: string): Promise<{ root: string; workspace: SessionWorkspace | null }> {
+    const session = this.session(sessionId);
+    const ws = session.workspace && !session.workspace.finished ? session.workspace : null;
+    if (ws) return { root: ws.dir, workspace: ws };
+    const root = await repoRoot(session.cwd);
+    if (!root) throw new Error("This session's folder isn't in a git repository.");
+    return { root, workspace: null };
+  }
+
+  /** Merge, squash, keep or discard a worktree session's branch; the session closes. */
+  async finishSession(sessionId: string, action: FinishAction, message: string): Promise<SessionSummary> {
+    const session = this.session(sessionId);
+    const ws = session.workspace;
+    if (!ws || ws.finished) throw new Error("This session doesn't have a branch of its own to finish.");
+    if (session.running) throw new Error("The agent is working. Stop it or wait for it to finish first.");
+    if (!["merge", "squash", "keep", "discard"].includes(action)) throw new Error("Not a way to finish");
+    const result = await finish(ws, action, message.trim() || session.title || "Changes from a MobiVibe session");
+    session.workspace = { ...ws, finished: { action, at: new Date().toISOString(), ...result } };
+    if (session.live) {
+      for (const requestId of [...session.pending.keys()]) this.resolvePermission(sessionId, requestId, null);
+      const harness = this.harness(session.harnessId);
+      if (harness.isRunning) {
+        const caps = (await harness.agent()).init.agentCapabilities?.sessionCapabilities as { close?: unknown } | undefined;
+        if (caps?.close) await harness.request((agent) => agent.request(methods.agent.session.close, { sessionId })).catch(() => {});
+      }
+      session.live = false;
+    }
+    session.save(true);
+    this.broadcastSessions();
+    return session.summary();
+  }
+
+  async openPullRequest(sessionId: string, title: string, body: string): Promise<{ url: string | null; created: boolean }> {
+    const session = this.session(sessionId);
+    const ws = session.workspace;
+    if (!ws || ws.finished) throw new Error("Pull requests are for sessions with a branch of their own.");
+    if (session.running) throw new Error("The agent is working. Stop it or wait for it to finish first.");
+    const pr = await openPullRequest(ws, title.trim() || session.title || ws.branch, body);
+    session.workspace = { ...ws, pr: { url: pr.url, number: pr.number } };
+    session.save(true);
+    this.broadcastSessions();
+    return { url: pr.url, created: pr.created };
+  }
+
+  setAutoReview(sessionId: string, on: boolean): void {
+    const session = this.session(sessionId);
+    session.autoReview = on;
+    session.save(true);
+    this.broadcastSessions();
+  }
+
+  /**
+   * Have an agent review the session's changes: a short-lived session of the same harness gets the
+   * diff and reports findings, which land in this session's chat. It may not change anything.
+   */
+  async startReview(sessionId: string): Promise<void> {
+    const session = this.session(sessionId);
+    if (session.reviewOf) throw new Error("This is a review.");
+    if (session.reviewing) throw new Error("A review is already running.");
+    const { root, workspace } = await this.gitRoot(sessionId);
+    const changes = await review(root, workspace);
+    if (!changes.files.length) throw new Error("There are no changes to review.");
+    session.reviewing = true;
+    const id = randomUUID();
+    session.push({ kind: "review", id, status: "running", at: Date.now() });
+    void this.runReview(session, id, changes).finally(() => (session.reviewing = false));
+  }
+
+  private async runReview(session: Session, id: string, changes: Review): Promise<void> {
+    let reviewer: string | null = null;
+    try {
+      let diff = "";
+      for (const f of changes.files) {
+        if (f.binary) continue;
+        if (diff.length + f.diff.length > 150_000) {
+          diff += `\n(${f.path} and later files left out: too long)\n`;
+          break;
+        }
+        diff += f.diff + "\n";
+      }
+      const created = await this.createSession(session.harnessId, session.cwd, "ask", { mode: "inplace", reviewOf: session.sessionId });
+      reviewer = created.sessionId;
+      const r = this.session(reviewer);
+      r.title = `Review of ${session.title || shortPath(session.place)}`;
+      await this.prompt(reviewer, REVIEW_PROMPT + `\n\nThe changes, against ${changes.against}:\n\n${diff}`);
+      const answer = r.lastAgentText();
+      const findings: ReviewFinding[] = [];
+      let summary = "";
+      for (const line of answer.split("\n")) {
+        const f = /^\s*FINDING\s+(bug|risk|question|nit)\s+(.+?)(?::(\d+))?:\s+(.+)$/i.exec(line);
+        if (f) findings.push({ severity: f[1]!.toLowerCase() as ReviewFinding["severity"], path: f[2]!.trim(), line: f[3] ? Number(f[3]) : null, text: f[4]!.trim() });
+        const s = /^\s*SUMMARY:\s*(.+)$/i.exec(line);
+        if (s) summary = s[1]!.trim();
+      }
+      if (!findings.length && !summary) summary = answer.trim().slice(0, 2000) || "The reviewer didn't answer.";
+      session.push({ kind: "review", id, status: "done", findings, summary, reviewer: this.harness(session.harnessId).info().name, at: Date.now() });
+    } catch (error) {
+      session.push({ kind: "review", id, status: "failed", error: errorMessage(error), at: Date.now() });
+    } finally {
+      if (reviewer) {
+        await this.closeSession(reviewer).catch(() => {});
+        try {
+          this.deleteSession(reviewer);
+        } catch {
+          // already gone
+        }
+      }
+    }
   }
 
   async prompt(sessionId: string, text: string, attachments: Attachment[] = []): Promise<void> {
@@ -517,13 +727,13 @@ export class Hub implements HarnessEvents {
         this.attention({
           sessionId,
           kind: "done",
-          title: `${session.title || shortPath(session.cwd)} is done`,
+          title: `${session.title || shortPath(session.place)} is done`,
           body: lastAgentText(session) || "The agent finished its turn.",
         });
       }
     } catch (error) {
       session.push({ kind: "error", message: errorMessage(error), at: Date.now() });
-      this.attention({ sessionId, kind: "error", title: `${session.title || shortPath(session.cwd)} failed`, body: errorMessage(error) });
+      this.attention({ sessionId, kind: "error", title: `${session.title || shortPath(session.place)} failed`, body: errorMessage(error) });
     } finally {
       if (before) await this.recordTurn(session, before);
       session.running = false;
@@ -548,7 +758,13 @@ export class Hub implements HarnessEvents {
     if (!after) return;
     try {
       const files = await this.checkpoints.changes(session.cwd, before, after);
-      if (files.length) session.push({ kind: "checkpoint", before, after, files, at: Date.now() });
+      if (files.length) {
+        session.push({ kind: "checkpoint", before, after, files, at: Date.now() });
+        // Auto review: after every turn that changed files, unless one is running.
+        if (session.autoReview && !session.reviewOf && !session.reviewing) {
+          void this.startReview(session.sessionId).catch((error) => console.error(`auto review: ${errorMessage(error)}`));
+        }
+      }
     } catch (error) {
       console.error(`checkpoint of ${session.cwd}: ${errorMessage(error)}`);
     }
@@ -681,7 +897,8 @@ export class Hub implements HarnessEvents {
     // While our own prompt runs, the gateway already logged it as a "prompt"
     // event; an agent's echo of it would show the message twice.
     if (update.sessionUpdate === "user_message_chunk" && session.running) return;
-    if (update.sessionUpdate === "session_info_update" && update.title) {
+    // (A title made from our own context note says nothing about the session.)
+    if (update.sessionUpdate === "session_info_update" && update.title && !update.title.startsWith("[Context from MobiVibe")) {
       session.title = update.title;
       this.broadcastSessions();
     }
@@ -707,6 +924,11 @@ export class Hub implements HarnessEvents {
 
     // The session's approval policy may answer by itself. Allow once, so the harness's own
     // remembered permissions don't change behind the user's back.
+    // A reviewer only reads the diff it was given: it may not run or change anything.
+    if (session.reviewOf) {
+      const reject = request.options.find((o) => o.kind === "reject_once") ?? request.options.find((o) => o.kind === "reject_always");
+      return Promise.resolve(reject ? { outcome: { outcome: "selected", optionId: reject.optionId } } : { outcome: { outcome: "cancelled" } });
+    }
     const allow = this.autoApproves(session, request)
       ? (request.options.find((o) => o.kind === "allow_once") ?? request.options.find((o) => o.kind === "allow_always"))
       : undefined;
@@ -727,7 +949,7 @@ export class Hub implements HarnessEvents {
       this.attention({
         sessionId: session.sessionId,
         kind: "permission",
-        title: `${session.title || shortPath(session.cwd)} needs permission`,
+        title: `${session.title || shortPath(session.place)} needs permission`,
         body: request.toolCall.title ?? "The agent wants to run a tool.",
       });
     });
@@ -807,6 +1029,8 @@ export class Hub implements HarnessEvents {
 
   /** Tell the person, unless a client has this session on screen right now. */
   private attention(attention: Attention): void {
+    // Reviews report in their session's chat, not as notifications.
+    if (this.sessions.get(attention.sessionId)?.reviewOf) return;
     for (const p of this.presence.values()) if (p.visible && p.sessionId === attention.sessionId) return;
     this.onAttention(attention);
   }
@@ -905,3 +1129,12 @@ function turnUsage(response: unknown): { usage?: TurnUsage } {
     },
   };
 }
+
+const REVIEW_PROMPT =
+  "Review the code changes below, which another agent made. Don't change files or run anything: everything you need " +
+  "is here. Report real problems only: bugs, missed cases, security holes, things that will break or confuse. Not style.\n" +
+  "Answer with one finding per line, exactly like this:\n" +
+  "FINDING <bug|risk|question|nit> <path>:<line>: <what's wrong and why>\n" +
+  "where <line> is the line in the new version of the file (count from the @@ headers). End with one line:\n" +
+  "SUMMARY: <one sentence on the change as a whole>\n" +
+  "If nothing is worth flagging, answer only the SUMMARY line.";

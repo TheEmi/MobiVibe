@@ -112,6 +112,7 @@ export function Settings(props: { onClose: () => void }) {
         </div>
 
         <Show when={tab() === "git"}>
+          <SessionVersionsSetting />
           <GitSection />
         </Show>
         <Show when={tab() === "network"}>
@@ -799,6 +800,41 @@ function CopyText(props: { text: string; label?: string }) {
       <Icon name={done() ? "check" : "copy"} size={15} />
       {props.label ? ` ${done() ? "Copied" : props.label}` : ""}
     </button>
+  );
+}
+
+/** Defaults for new sessions: own branch or in place, and agent reviews. */
+function SessionVersionsSetting() {
+  const [settings, setSettings] = createSignal<AppSettings | null>(null);
+  onSettled(() => void api.settings(connection()).then(setSettings, showError));
+  const change = (patch: Partial<AppSettings>) => void api.setSettings(connection(), patch).then(setSettings, showError);
+  return (
+    <section>
+      <h3>New sessions</h3>
+      <Show when={settings()}>
+        {(s) => (
+          <>
+            <label class="field">
+              <span>Where the agent works, in a git repository</span>
+              <select value={s().sessionMode} onChange={(e) => change({ sessionMode: e.currentTarget.value as AppSettings["sessionMode"] })}>
+                <option value="worktree">On its own branch</option>
+                <option value="inplace">Right in the project folder</option>
+              </select>
+            </label>
+            <p class="small muted">
+              On its own branch, each session gets a git worktree: a separate copy of the project, so sessions don't step
+              on each other or on your work. You review the changes, then merge, squash, open a pull request or discard.
+              Files git ignores (node_modules, .env) aren't copied; the agent is told to install dependencies.
+            </p>
+            <label class="check">
+              <input type="checkbox" checked={s().autoReview} onChange={(e) => change({ autoReview: e.currentTarget.checked })} />
+              Have an agent review the changes after each turn
+            </label>
+            <p class="small muted">Uses the session's own agent, so it costs about as much as a short turn. You can change it per session.</p>
+          </>
+        )}
+      </Show>
+    </section>
   );
 }
 

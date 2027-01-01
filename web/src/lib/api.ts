@@ -2,6 +2,11 @@ import type {
   CreateSessionBody,
   DirListing,
   Capture,
+  FinishAction,
+  GitBranch,
+  GitCommit,
+  PullRequestInfo,
+  Review,
   AgentAccounts,
   AppSettings,
   FileContent,
@@ -60,9 +65,12 @@ export function wsUrl(conn: Connection): string {
 
 export class ApiError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  /** The rest of the error response (e.g. the conflicting files). */
+  readonly data: Record<string, unknown>;
+  constructor(status: number, message: string, data: Record<string, unknown> = {}) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -76,7 +84,7 @@ async function call<T>(conn: Connection, path: string, body?: unknown): Promise<
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = (await response.json().catch(() => ({}))) as { error?: string };
-  if (!response.ok) throw new ApiError(response.status, data.error ?? `HTTP ${response.status}`);
+  if (!response.ok) throw new ApiError(response.status, data.error ?? `HTTP ${response.status}`, data);
   return data as T;
 }
 
@@ -106,6 +114,26 @@ export const api = {
     if (!response.ok) throw new ApiError(response.status, `HTTP ${response.status}`);
     return URL.createObjectURL(await response.blob());
   },
+  review: (c: Connection, sessionId: string) => call<Review>(c, `/api/review?${query({ sessionId })}`),
+  revertChange: (c: Connection, sessionId: string, path: string, hunk?: number) =>
+    call<Review>(c, "/api/review/revert", { sessionId, path, hunk }),
+  startReview: (c: Connection, sessionId: string) => call<{ ok: boolean }>(c, "/api/review/start", { sessionId }),
+  setAutoReview: (c: Connection, sessionId: string, on: boolean) =>
+    call<{ ok: boolean }>(c, "/api/sessions/auto-review", { sessionId, on }),
+  finishSession: (c: Connection, sessionId: string, action: FinishAction, message: string) =>
+    call<SessionSummary>(c, "/api/sessions/finish", { sessionId, action, message }),
+  openPullRequest: (c: Connection, sessionId: string, title: string, body: string) =>
+    call<{ url: string | null; created: boolean }>(c, "/api/sessions/pr", { sessionId, title, body }),
+  pullRequest: (c: Connection, sessionId: string) =>
+    call<{ pr: PullRequestInfo | null }>(c, `/api/sessions/pr?${query({ sessionId })}`),
+  gitLog: (c: Connection, sessionId: string, limit = 100) => call<GitCommit[]>(c, `/api/git/log?${query({ sessionId, limit: String(limit) })}`),
+  gitShow: (c: Connection, sessionId: string, hash: string) => call<{ diff: string }>(c, `/api/git/show?${query({ sessionId, hash })}`),
+  gitRevert: (c: Connection, sessionId: string, hash: string) => call<GitResult>(c, "/api/git/revert", { sessionId, hash }),
+  gitBranches: (c: Connection, sessionId: string) => call<GitBranch[]>(c, `/api/git/branches?${query({ sessionId })}`),
+  gitSwitch: (c: Connection, sessionId: string, name: string, create: boolean) =>
+    call<GitResult>(c, "/api/git/switch", { sessionId, name, create }),
+  gitSync: (c: Connection, sessionId: string, what: "pull" | "fetch" | "stash" | "unstash") =>
+    call<GitResult>(c, "/api/git/sync", { sessionId, what }),
   makeDir: (c: Connection, parent: string, name: string) => call<DirListing>(c, "/api/dirs", { parent, name }),
   deleteSession: (c: Connection, sessionId: string) => call<{ ok: boolean }>(c, "/api/sessions/delete", { sessionId }),
   checkpointDiff: (c: Connection, sessionId: string, from: string, to: string, path: string) =>

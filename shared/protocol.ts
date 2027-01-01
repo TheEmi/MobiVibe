@@ -51,6 +51,103 @@ export interface SessionSummary {
   /** What the harness accepts in prompts besides text. */
   accepts: { images: boolean; files: boolean };
   approvals: ApprovalPolicy;
+  /** Set when the session works on its own branch in a git worktree; absent = in the folder itself. */
+  workspace?: SessionWorkspace | null;
+  /** An agent reviews the changes after every turn that changed files. */
+  autoReview?: boolean;
+  /** Set on a reviewer session: the session whose changes it reviews. */
+  reviewOf?: string | null;
+}
+
+/**
+ * A session's own branch: a git worktree (an extra working folder of the same repository) at
+ * `dir`, on `branch`, started from `base`. The project folder itself isn't touched.
+ */
+export interface SessionWorkspace {
+  mode: "worktree";
+  /** The repository's main folder (the project the session was started in). */
+  repo: string;
+  /** The worktree folder. The session's cwd is this, or a subfolder of it. */
+  dir: string;
+  branch: string;
+  /** The branch it started from, and that commit. */
+  base: string;
+  baseCommit: string;
+  /** The files as the session started (a git tree id), when it brought uncommitted changes along. */
+  startTree?: string | null;
+  /** Once opened. */
+  /** Once pushed for review; url is null when MobiVibe doesn't know the host's pull request page. */
+  pr?: { url: string | null; number: number | null } | null;
+  /** Set when the session was finished (merged, squashed, kept or discarded): the worktree is gone. */
+  finished?: { action: FinishAction; at: string; commit?: string } | null;
+}
+
+export type FinishAction = "merge" | "squash" | "keep" | "discard";
+
+/** Where new sessions work, and review settings (Settings → Git, and per session). */
+export type SessionMode = "worktree" | "inplace";
+
+/** A file in a review: what the session changed, against its base (worktree) or the last commit (in place). */
+export interface ReviewFile {
+  path: string;
+  status: "A" | "M" | "D" | "R";
+  additions: number;
+  deletions: number;
+  /** Unified diff; empty for binary files. */
+  diff: string;
+  binary: boolean;
+}
+
+export interface Review {
+  /** What the changes are compared with: a branch name or "last commit". */
+  against: string;
+  files: ReviewFile[];
+  /** Commits on the session's branch not in its base (worktree sessions). */
+  commits: GitCommit[];
+  /** Behind the base branch (it moved on since the session started). */
+  behind: number;
+}
+
+/** A finding from a reviewer agent, or a comment you're writing. */
+export interface ReviewFinding {
+  path: string;
+  /** Line in the new version of the file; null = about the file as a whole. */
+  line: number | null;
+  text: string;
+  severity?: "bug" | "risk" | "nit" | "question";
+}
+
+export interface GitCommit {
+  hash: string;
+  short: string;
+  subject: string;
+  author: string;
+  /** ISO date */
+  date: string;
+  /** Branch and tag names pointing at it. */
+  refs: string[];
+}
+
+export interface GitBranch {
+  name: string;
+  current: boolean;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  /** Checked out in another worktree (a session's own branch). */
+  worktree: string | null;
+}
+
+/** A pull request's state, from the git host (GitHub via gh). */
+export interface PullRequestInfo {
+  number: number;
+  url: string;
+  title: string;
+  state: string;
+  /** APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED or empty. */
+  reviewDecision: string;
+  checks: { name: string; status: string; conclusion: string; url: string | null }[];
+  comments: { author: string; body: string; at: string; path?: string | null; line?: number | null; url?: string | null }[];
 }
 
 /** A file a turn (or a rewind) changed: Added, Modified or Deleted. */
@@ -90,6 +187,17 @@ export type GatewayEvent =
   | { kind: "continued"; fromSessionId: string; title: string | null }
   /** Files were put back as they were at checkpoint `to`. `from` is a snapshot of what they were, to undo the rewind. */
   | { kind: "rewind"; to: string; from: string; files: ChangedFile[]; at: number }
+  /** An agent reviewed the session's changes (or is reviewing them): `id` ties the updates together. */
+  | {
+      kind: "review";
+      id: string;
+      status: "running" | "done" | "failed";
+      findings?: ReviewFinding[];
+      summary?: string;
+      reviewer?: string;
+      error?: string;
+      at: number;
+    }
   /** The agent took a screenshot or recorded a video of an app (its browser tools). */
   | { kind: "capture"; capture: Capture }
   /** Something went wrong (harness exited, prompt failed, ...). */
@@ -102,6 +210,10 @@ export interface AppSettings {
    * auto = whenever the agent thinks it helps, off = not offered. New and reopened sessions.
    */
   browserTools: "ask" | "auto" | "off";
+  /** Where new sessions in a git repository work: their own branch (worktree), or the folder itself. */
+  sessionMode: SessionMode;
+  /** New sessions: an agent reviews the changes after every turn that changed files. */
+  autoReview: boolean;
 }
 
 /** Tokens a turn used, as the harness reports them. */
@@ -260,6 +372,11 @@ export interface CreateSessionBody {
   harnessId: string;
   cwd: string;
   approvals?: ApprovalPolicy;
+  /** Default: the setting. In place for folders that aren't in a git repository. */
+  mode?: SessionMode;
+  /** Worktree sessions: copy the project folder's uncommitted changes in. */
+  includeChanges?: boolean;
+  autoReview?: boolean;
 }
 
 /** REST: POST /api/sessions/open: reopen a saved session. */
@@ -276,6 +393,8 @@ export interface DirListing {
   dirs: string[];
   /** Whether the folder is a git repository. */
   isGitRepo: boolean;
+  /** The git repository the folder is in, and how many files have uncommitted changes. */
+  repo?: { root: string; changes: number } | null;
 }
 
 /** WebSocket subprotocol. The token travels as a second subprotocol so it never appears in URLs or logs. */

@@ -6,20 +6,34 @@ import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { Socket } from "node:net";
 import { homedir } from "node:os";
-import { LOGIN_TERMINAL, type AppSettings } from "../../shared/protocol.ts";
+import { LOGIN_TERMINAL, type AppSettings, type FinishAction } from "../../shared/protocol.ts";
 import type { Secrets } from "./secrets.ts";
 import type { Tailscale } from "./tailscale.ts";
 import type { GitAccountsService } from "./git-accounts.ts";
 import type { Captures } from "./captures.ts";
 import type { AgentAccountsService } from "./agent-accounts.ts";
 import type { Settings } from "./settings.ts";
+import {
+  branches,
+  log,
+  MergeConflict,
+  pullRequest,
+  repoRoot,
+  revertCommit,
+  revertFile,
+  revertHunk,
+  review,
+  show,
+  switchBranch,
+  sync,
+} from "./versioning.ts";
 import type { Config } from "./config.ts";
 import { errorMessage, type Hub, type Subscriber } from "./hub.ts";
 import type { Preview } from "./preview.ts";
 import type { Push } from "./push.ts";
 import type { Terminals } from "./terminals.ts";
 import type { Voice } from "./voice.ts";
-import { gitCommit, gitDiff, gitPush, gitStage, gitStatus, listFiles, readFile } from "./workspace.ts";
+import { git, gitCommit, gitDiff, gitPush, gitStage, gitStatus, listFiles, readFile } from "./workspace.ts";
 import {
   WS_PROTOCOL,
   type ClientMessage,
@@ -154,7 +168,86 @@ export function startServer(config: Config, { hub, terminals, push, preview, voi
         case "POST /api/sessions": {
           const body = (await readJson(req)) as CreateSessionBody;
           const cwd = await checkDir(body.cwd);
-          return sendJson(res, 200, await hub.createSession(body.harnessId, cwd, body.approvals));
+          return sendJson(
+            res,
+            200,
+            await hub.createSession(body.harnessId, cwd, body.approvals, {
+              mode: body.mode,
+              includeChanges: body.includeChanges,
+              autoReview: body.autoReview,
+            }),
+          );
+        }
+
+        // ---- versions: review, finishing, pull requests ----
+        case "GET /api/review": {
+          const { root, workspace } = await hub.gitRoot(url.searchParams.get("sessionId") ?? "");
+          return sendJson(res, 200, await review(root, workspace));
+        }
+        case "POST /api/review/revert": {
+          const body = (await readJson(req)) as { sessionId: string; path: string; hunk?: number };
+          const { root, workspace } = await hub.gitRoot(body.sessionId);
+          if (typeof body.hunk === "number") await revertHunk(root, workspace, body.path, body.hunk);
+          else await revertFile(root, workspace, body.path);
+          return sendJson(res, 200, await review(root, workspace));
+        }
+        case "POST /api/review/start": {
+          const body = (await readJson(req)) as { sessionId: string };
+          await hub.startReview(body.sessionId);
+          return sendJson(res, 200, { ok: true });
+        }
+        case "POST /api/sessions/auto-review": {
+          const body = (await readJson(req)) as { sessionId: string; on: boolean };
+          hub.setAutoReview(body.sessionId, body.on === true);
+          return sendJson(res, 200, { ok: true });
+        }
+        case "POST /api/sessions/finish": {
+          const body = (await readJson(req)) as { sessionId: string; action: FinishAction; message?: string };
+          try {
+            return sendJson(res, 200, await hub.finishSession(body.sessionId, body.action, String(body.message ?? "")));
+          } catch (error) {
+            if (error instanceof MergeConflict) return sendJson(res, 409, { error: error.message, conflicts: error.files });
+            throw error;
+          }
+        }
+        case "POST /api/sessions/pr": {
+          const body = (await readJson(req)) as { sessionId: string; title?: string; body?: string };
+          return sendJson(res, 200, await hub.openPullRequest(body.sessionId, String(body.title ?? ""), String(body.body ?? "")));
+        }
+        case "GET /api/sessions/pr": {
+          const { workspace } = await hub.gitRoot(url.searchParams.get("sessionId") ?? "");
+          return sendJson(res, 200, { pr: workspace?.pr ? await pullRequest(workspace) : null });
+        }
+
+        // ---- history and branches ----
+        case "GET /api/git/log": {
+          const { root } = await hub.gitRoot(url.searchParams.get("sessionId") ?? "");
+          return sendJson(res, 200, await log(root, Number(url.searchParams.get("limit") ?? 50)));
+        }
+        case "GET /api/git/show": {
+          const { root } = await hub.gitRoot(url.searchParams.get("sessionId") ?? "");
+          return sendJson(res, 200, { diff: await show(root, url.searchParams.get("hash") ?? "") });
+        }
+        case "POST /api/git/revert": {
+          const body = (await readJson(req)) as { sessionId: string; hash: string };
+          const { root } = await hub.gitRoot(body.sessionId);
+          return sendJson(res, 200, await revertCommit(root, String(body.hash ?? "")));
+        }
+        case "GET /api/git/branches": {
+          const { root } = await hub.gitRoot(url.searchParams.get("sessionId") ?? "");
+          return sendJson(res, 200, await branches(root));
+        }
+        case "POST /api/git/switch": {
+          const body = (await readJson(req)) as { sessionId: string; name: string; create?: boolean };
+          const { root, workspace } = await hub.gitRoot(body.sessionId);
+          if (workspace) return sendJson(res, 400, { error: `This session works on its own branch (${workspace.branch}).` });
+          return sendJson(res, 200, await switchBranch(root, String(body.name ?? ""), body.create === true));
+        }
+        case "POST /api/git/sync": {
+          const body = (await readJson(req)) as { sessionId: string; what: "pull" | "fetch" | "stash" | "unstash" };
+          if (!["pull", "fetch", "stash", "unstash"].includes(body.what)) return sendJson(res, 400, { error: "pull, fetch, stash or unstash" });
+          const { root } = await hub.gitRoot(body.sessionId);
+          return sendJson(res, 200, await sync(root, body.what));
         }
 
         case "POST /api/sessions/open": {
@@ -577,11 +670,19 @@ async function listDirs(path: string): Promise<DirListing> {
     .map((e) => e.name)
     .filter((name) => !name.startsWith("."))
     .sort((a, b) => a.localeCompare(b));
+  // In a repository: sessions can get their own branch, and may bring uncommitted changes along.
+  const root = await repoRoot(full);
+  let changes = 0;
+  if (root) {
+    const status = await git(root, ["status", "--porcelain"]);
+    changes = status.stdout.split("\n").filter(Boolean).length;
+  }
   return {
     path: full,
     parent: full === "/" ? null : dirname(full),
     dirs,
     isGitRepo: existsSync(join(full, ".git")),
+    repo: root ? { root, changes } : null,
   };
 }
 

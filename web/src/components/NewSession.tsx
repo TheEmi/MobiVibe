@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { api } from "../lib/api.ts";
-import type { ApprovalPolicy } from "../../../shared/protocol.ts";
+import type { ApprovalPolicy, SessionMode } from "../../../shared/protocol.ts";
 import { connection, openSessionView, showError, state } from "../lib/store.ts";
 import type { DirListing, SessionSummary } from "../../../shared/protocol.ts";
 import { Icon } from "./Icon.tsx";
@@ -13,6 +13,9 @@ export function NewSession(props: { onClose: () => void }) {
     (localStorage.getItem("mobivibe.approvals") as ApprovalPolicy | null) ?? "ask",
   );
   const [listing, setListing] = createSignal<DirListing | null>(null);
+  /** Own branch (worktree) or the folder itself; null until the settings' default arrives. */
+  const [mode, setMode] = createSignal<SessionMode | null>(null);
+  const [includeChanges, setIncludeChanges] = createSignal(false);
   const [saved, setSaved] = createSignal<SessionSummary[]>([]);
   const [busy, setBusy] = createSignal(false);
   const [filter, setFilter] = createSignal("");
@@ -65,6 +68,7 @@ export function NewSession(props: { onClose: () => void }) {
 
   onSettled(() => {
     void go();
+    void api.settings(connection()).then((s) => setMode((m) => m ?? s.sessionMode), () => setMode((m) => m ?? "worktree"));
   });
 
   async function start() {
@@ -73,7 +77,14 @@ export function NewSession(props: { onClose: () => void }) {
     setBusy(true);
     try {
       localStorage.setItem("mobivibe.approvals", approvals());
-      const session = await api.createSession(connection(), { harnessId: harnessId(), cwd, approvals: approvals() });
+      const inRepo = !!listing()?.repo;
+      const session = await api.createSession(connection(), {
+        harnessId: harnessId(),
+        cwd,
+        approvals: approvals(),
+        mode: inRepo ? (mode() ?? "worktree") : "inplace",
+        includeChanges: inRepo && mode() === "worktree" && includeChanges(),
+      });
       props.onClose();
       openSessionView(session.sessionId);
     } catch (error) {
@@ -180,6 +191,24 @@ export function NewSession(props: { onClose: () => void }) {
             </div>
           </div>
         </div>
+
+        <Show when={listing()?.repo}>
+          {(repo) => (
+            <div class="field">
+              <span>Where the agent works</span>
+              <select aria-label="Where the agent works" value={mode() ?? "worktree"} onChange={(e) => setMode(e.currentTarget.value as SessionMode)}>
+                <option value="worktree">On its own branch (your folder isn't touched)</option>
+                <option value="inplace">Right in this folder</option>
+              </select>
+              <Show when={mode() !== "inplace" && repo().changes > 0}>
+                <label class="check small">
+                  <input type="checkbox" checked={includeChanges()} onChange={(e) => setIncludeChanges(e.currentTarget.checked)} />
+                  Bring my uncommitted changes ({repo().changes} file{repo().changes === 1 ? "" : "s"})
+                </label>
+              </Show>
+            </div>
+          )}
+        </Show>
 
         <button class="btn primary wide" disabled={busy() || !listing() || !harnessId()} onClick={start}>
           {busy() ? "Starting…" : `Start in ${listing()?.path.split("/").pop() || "/"}`}

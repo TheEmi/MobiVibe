@@ -10,6 +10,7 @@ import {
   setMode,
   showError,
   state,
+  tabRequest,
 } from "../lib/store.ts";
 import { api } from "../lib/api.ts";
 import { UsagePanel } from "./Usage.tsx";
@@ -18,7 +19,7 @@ import type { ApprovalPolicy } from "../../../shared/protocol.ts";
 import { basename } from "../lib/util.ts";
 import { ChatPanel } from "./ChatPanel.tsx";
 import { FilesPanel } from "./FilesPanel.tsx";
-import { GitPanel } from "./GitPanel.tsx";
+import { VersionsPanel } from "./Versions.tsx";
 import { PreviewPanel } from "./PreviewPanel.tsx";
 
 // xterm.js is the biggest dependency: load it only when a terminal is opened.
@@ -53,6 +54,13 @@ export function Session(props: { sessionId: string }) {
     () => props.sessionId,
     (id) => follow(id),
   );
+  // Another part of the app asked to show a tab (e.g. a review card, or sending comments).
+  createEffect(
+    () => tabRequest(),
+    (r) => {
+      if (r && r.sessionId === props.sessionId) choose(r.tab as Tab);
+    },
+  );
 
   const harnessName = () => state.harnesses.find((h) => h.id === summary()?.harnessId)?.name ?? summary()?.harnessId;
   /** The model's display name, from the config option the harness marks as the model. */
@@ -74,10 +82,10 @@ export function Session(props: { sessionId: string }) {
           <Icon name="menu" size={20} />
         </button>
         <div class="chat-title">
-          <div class="chat-name">{summary()?.title || basename(summary()?.cwd ?? "Session")}</div>
+          <div class="chat-name">{summary()?.title || basename(summary()?.workspace?.repo ?? summary()?.cwd ?? "Session")}</div>
           <div class="chat-meta">
             {harnessName()}
-            <Show when={modelName()}>{(m) => <> · {m()}</>}</Show> · {summary()?.cwd}
+            <Show when={modelName()}>{(m) => <> · {m()}</>}</Show> · {summary()?.workspace?.repo ?? summary()?.cwd}
           </div>
         </div>
         <Show when={view()?.usage || view()?.tokens}>
@@ -131,7 +139,7 @@ export function Session(props: { sessionId: string }) {
             <FilesPanel sessionId={props.sessionId} />
           </Match>
           <Match when={tab() === "git"}>
-            <GitPanel sessionId={props.sessionId} />
+            <VersionsPanel sessionId={props.sessionId} />
           </Match>
         </Switch>
         <Show when={terminalOpened()}>
@@ -227,6 +235,29 @@ function SettingsMenu(props: { sessionId: string; onClose: () => void }) {
             </select>
           </label>
         )}
+      </Show>
+      <Show when={summary()?.workspace}>
+        {(ws) => (
+          <div class="setting">
+            <span title="This session works in a git worktree, on its own branch">Branch</span>
+            <span class="small muted setting-value">
+              {ws().branch} <span>from {ws().base}</span>
+              {ws().finished ? ` · ${ws().finished!.action === "discard" ? "discarded" : ws().finished!.action === "keep" ? "kept" : "merged"}` : ""}
+            </span>
+          </div>
+        )}
+      </Show>
+      <Show when={!summary()?.reviewOf}>
+        <label class="setting">
+          <span title="After each turn that changes files, another agent reviews the changes and its findings show in the chat">
+            Review each turn
+          </span>
+          <input
+            type="checkbox"
+            checked={summary()?.autoReview ?? false}
+            onChange={(e) => void api.setAutoReview(connection(), props.sessionId, e.currentTarget.checked).catch(showError)}
+          />
+        </label>
       </Show>
       <Show when={summary()?.live}>
         <div class="setting-actions">
