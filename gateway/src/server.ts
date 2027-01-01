@@ -5,6 +5,9 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { Socket } from "node:net";
+import { homedir } from "node:os";
+import { LOGIN_TERMINAL } from "../../shared/protocol.ts";
+import type { Secrets } from "./secrets.ts";
 import type { Config } from "./config.ts";
 import { errorMessage, type Hub, type Subscriber } from "./hub.ts";
 import type { Preview } from "./preview.ts";
@@ -44,9 +47,10 @@ export interface Services {
   push: Push;
   preview: Preview | null;
   voice: Voice | null;
+  secrets: Secrets;
 }
 
-export function startServer(config: Config, { hub, terminals, push, preview, voice }: Services) {
+export function startServer(config: Config, { hub, terminals, push, preview, voice, secrets }: Services) {
   const tokenOk = (candidate: string | undefined): boolean => {
     if (!candidate) return false;
     const a = Buffer.from(candidate);
@@ -154,6 +158,27 @@ export function startServer(config: Config, { hub, terminals, push, preview, voi
           const p = url.searchParams;
           const diff = await hub.checkpointDiff(p.get("sessionId") ?? "", p.get("from") ?? "", p.get("to") ?? "", p.get("path") ?? "");
           return sendJson(res, 200, { diff });
+        }
+
+        // ---- agent keys and sign-in ----
+        case "GET /api/secrets":
+          return sendJson(res, 200, secrets.list());
+        case "POST /api/secrets": {
+          const body = (await readJson(req)) as { name?: unknown; value?: unknown };
+          secrets.set(body.name, body.value);
+          hub.restartIdleHarnesses();
+          return sendJson(res, 200, secrets.list());
+        }
+        case "POST /api/secrets/delete": {
+          const body = (await readJson(req)) as { name?: unknown };
+          secrets.delete(body.name);
+          hub.restartIdleHarnesses();
+          return sendJson(res, 200, secrets.list());
+        }
+        case "POST /api/harnesses/restart": {
+          const body = (await readJson(req)) as { harnessId?: unknown };
+          hub.restartHarness(String(body.harnessId ?? ""));
+          return sendJson(res, 200, hub.harnessInfo());
         }
 
         // ---- live preview ----
@@ -346,8 +371,15 @@ export function startServer(config: Config, { hub, terminals, push, preview, voi
         return hub.setMode(message.sessionId, message.modeId);
       case "presence":
         return hub.setPresence(sub, message.visible, message.sessionId);
-      case "term_open":
+      case "term_open": {
+        if (message.sessionId.startsWith(LOGIN_TERMINAL)) {
+          // A sign-in command, in the home folder. When it's done, idle agents restart to see the login.
+          const command = hub.loginCommand(message.sessionId.slice(LOGIN_TERMINAL.length));
+          if (!command) throw new Error("That agent has no sign-in command");
+          return terminals.open(sub, message.sessionId, homedir(), message.cols, message.rows, command, () => hub.restartIdleHarnesses());
+        }
         return terminals.open(sub, message.sessionId, hub.cwdOf(message.sessionId), message.cols, message.rows);
+      }
       case "term_input":
         return terminals.input(message.sessionId, message.data);
       case "term_resize":

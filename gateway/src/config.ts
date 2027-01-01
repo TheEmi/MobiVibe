@@ -9,6 +9,8 @@ export interface HarnessDef {
   command: string;
   args: string[];
   env?: Record<string, string>;
+  /** The command that signs in to a model provider, run in a terminal from Settings. */
+  login?: string[];
 }
 
 export interface Config {
@@ -40,8 +42,8 @@ export interface Config {
 
 /** Harnesses that speak ACP over stdio. Add your own in config.json. */
 const DEFAULT_HARNESSES: HarnessDef[] = [
-  { id: "omp", name: "oh-my-pi", command: "omp", args: ["acp"] },
-  { id: "opencode", name: "opencode", command: "opencode", args: ["acp"] },
+  { id: "omp", name: "oh-my-pi", command: "omp", args: ["acp"], login: ["omp", "login"] },
+  { id: "opencode", name: "opencode", command: "opencode", args: ["acp"], login: ["opencode", "auth", "login"] },
 ];
 
 interface FileConfig {
@@ -118,7 +120,14 @@ export function childEnv(extra: Record<string, string> = {}): Record<string, str
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined && !key.startsWith("MOBIVIBE_")) env[key] = value;
   }
-  return { ...env, ...extra };
+  return { ...env, ...agentEnv(), ...extra };
+}
+
+let agentEnv: () => Record<string, string> = () => ({});
+
+/** Variables set in the app's settings (API keys): they go to every agent and shell started after. */
+export function setAgentEnv(source: () => Record<string, string>): void {
+  agentEnv = source;
 }
 
 /** Whether `command` can be run: an executable path, or a name found on PATH. */

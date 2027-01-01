@@ -20,8 +20,19 @@ const EXTRA_KEYS: { label: string; data: string }[] = [
   { label: "-", data: "-" },
 ];
 
-/** The session folder's shell. It keeps running on the server when you leave. */
-export default function TerminalPanel(props: { sessionId: string; visible: boolean }) {
+/**
+ * A terminal on the server: by default the session folder's shell, which keeps running when you
+ * leave. `sessionId` is the terminal's id (a session id, or a sign-in terminal's).
+ */
+export default function TerminalPanel(props: {
+  sessionId: string;
+  visible: boolean;
+  /** Everything the terminal prints, as it arrives. */
+  onOutput?: (data: string) => void;
+  /** What the program is called in "… exited" and "New …" (default: shell). */
+  what?: string;
+}) {
+  const what = () => props.what ?? "shell";
   let host: HTMLDivElement | undefined;
   let xterm: Terminal | undefined;
   let fit: FitAddon | undefined;
@@ -69,13 +80,14 @@ export default function TerminalPanel(props: { sessionId: string; visible: boole
       (message) => {
         if (message.type === "term_exit") {
           setExited(message.code);
-          terminal.write(`\r\n\x1b[2m[shell exited with code ${message.code}]\x1b[0m\r\n`);
+          terminal.write(`\r\n\x1b[2m[${what()} exited with code ${message.code}]\x1b[0m\r\n`);
           return;
         }
         // A replay is the whole recent screen: start clean so it isn't doubled.
         if (message.replay) terminal.reset();
         setExited(null);
         terminal.write(message.data);
+        props.onOutput?.(message.data);
       },
     );
     reopen = attached.reopen;
@@ -113,9 +125,9 @@ export default function TerminalPanel(props: { sessionId: string; visible: boole
       <div class="xterm-host" ref={(el) => (host = el)} />
       <Show when={exited() !== null}>
         <div class="term-exited">
-          Shell exited.{" "}
+          {what()[0]!.toUpperCase() + what().slice(1)} exited.{" "}
           <button class="btn small" onClick={restart}>
-            New shell
+            {props.what ? "Run again" : "New shell"}
           </button>
         </div>
       </Show>

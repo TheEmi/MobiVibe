@@ -3,16 +3,18 @@ import { activeSession, state } from "../lib/store.ts";
 import { Session } from "./Session.tsx";
 import { Connect } from "./Connect.tsx";
 import { NewSession } from "./NewSession.tsx";
+import { Settings } from "./Settings.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 
 export function App() {
   const [creating, setCreating] = createSignal(false);
+  const [settings, setSettings] = createSignal(false);
 
   return (
     <>
       <Show when={state.conn} fallback={<Connect />}>
         <div class={["layout", { "in-session": activeSession() !== null }]}>
-          <Sidebar onNew={() => setCreating(true)} />
+          <Sidebar onNew={() => setCreating(true)} onSettings={() => setSettings(true)} />
           <main class="main">
             <Show
               when={activeSession()}
@@ -33,6 +35,9 @@ export function App() {
         </div>
         <Show when={creating()}>
           <NewSession onClose={() => setCreating(false)} />
+        </Show>
+        <Show when={settings()}>
+          <Settings onClose={() => setSettings(false)} />
         </Show>
       </Show>
       <Show when={state.toast}>{(text) => <div class="toast">{text()}</div>}</Show>

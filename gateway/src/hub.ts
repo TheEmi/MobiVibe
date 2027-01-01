@@ -266,7 +266,33 @@ export class Hub implements HarnessEvents {
   // ---- queries -------------------------------------------------------------
 
   harnessInfo(): HarnessInfo[] {
-    return [...this.harnesses.values()].map((h) => h.info());
+    return [...this.harnesses.values()].map((h) => ({ ...h.info(), liveSessions: this.liveSessionsOn(h.id) }));
+  }
+
+  /** The sign-in command of a harness, if it has one. */
+  loginCommand(harnessId: string): string[] | null {
+    return this.harnesses.get(harnessId)?.def.login ?? null;
+  }
+
+  /**
+   * Restart a harness's process so it reads new keys or logins. Its open sessions close; they
+   * can be reopened.
+   */
+  restartHarness(harnessId: string): void {
+    this.harness(harnessId).stop();
+  }
+
+  /** Restart the harnesses that are running but have no open sessions: nothing is lost. */
+  restartIdleHarnesses(): void {
+    for (const h of this.harnesses.values()) {
+      if (h.isRunning && this.liveSessionsOn(h.id) === 0) h.stop();
+    }
+  }
+
+  private liveSessionsOn(harnessId: string): number {
+    let n = 0;
+    for (const s of this.sessions.values()) if (s.harnessId === harnessId && s.live) n++;
+    return n;
   }
 
   /** Every session: live ones and history. */

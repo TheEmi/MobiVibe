@@ -1,5 +1,6 @@
 import { Checkpoints } from "./checkpoints.ts";
-import { loadConfig } from "./config.ts";
+import { loadConfig, setAgentEnv } from "./config.ts";
+import { Secrets } from "./secrets.ts";
 import { History } from "./history.ts";
 import { Hub } from "./hub.ts";
 import { Preview } from "./preview.ts";
@@ -11,13 +12,15 @@ import { Voice } from "./voice.ts";
 const config = loadConfig();
 const hub = new Hub(config.harnesses, new History(config.configDir), new Checkpoints(config.configDir), [config.configDir]);
 const terminals = new Terminals();
+const secrets = new Secrets(config.configDir);
+setAgentEnv(() => secrets.env());
 const push = new Push(config.configDir, config.pushSubject);
 const preview = config.previewPort ? new Preview(config.host, config.previewPort, config.port) : null;
 const voice = config.voice ? new Voice(config.configDir, config.voice) : null;
 hub.onAttention = ({ sessionId, kind, title, body }) => {
   void push.notify({ title, body, sessionId, tag: `${sessionId}:${kind}` });
 };
-const server = startServer(config, { hub, terminals, push, preview, voice });
+const server = startServer(config, { hub, terminals, push, preview, voice, secrets });
 
 server.on("listening", () => {
   const base = `http://${config.host.includes(":") ? `[${config.host}]` : config.host}:${config.port}`;

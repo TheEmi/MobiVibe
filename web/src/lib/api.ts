@@ -9,6 +9,7 @@ import type {
   OpenSessionBody,
   PreviewLink,
   PreviewPorts,
+  SecretInfo,
   SessionSummary,
 } from "../../../shared/protocol.ts";
 
@@ -89,6 +90,10 @@ export const api = {
     call<{ diff: string }>(c, `/api/checkpoint/diff?${query({ sessionId, from, to, path })}`),
   previewPorts: (c: Connection, sessionId: string) => call<PreviewPorts>(c, `/api/preview/ports?${query({ sessionId })}`),
   previewOpen: (c: Connection, port: number) => call<PreviewLink>(c, "/api/preview/open", { port }),
+  secrets: (c: Connection) => call<SecretInfo[]>(c, "/api/secrets"),
+  setSecret: (c: Connection, name: string, value: string) => call<SecretInfo[]>(c, "/api/secrets", { name, value }),
+  deleteSecret: (c: Connection, name: string) => call<SecretInfo[]>(c, "/api/secrets/delete", { name }),
+  restartHarness: (c: Connection, harnessId: string) => call<HarnessInfo[]>(c, "/api/harnesses/restart", { harnessId }),
   dirs: (c: Connection, path?: string) =>
     call<DirListing>(c, `/api/dirs${path ? `?path=${encodeURIComponent(path)}` : ""}`),
   files: (c: Connection, sessionId: string, path: string) =>

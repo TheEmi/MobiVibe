@@ -17,11 +17,20 @@ interface Terminal {
 export class Terminals {
   private readonly terminals = new Map<string, Terminal>();
 
-  open(sub: Subscriber, sessionId: string, cwd: string, cols: number, rows: number): void {
+  /** Attach to a terminal, starting `command` (default: a login shell) if it isn't running. */
+  open(
+    sub: Subscriber,
+    sessionId: string,
+    cwd: string,
+    cols: number,
+    rows: number,
+    command?: string[],
+    onExit?: (code: number) => void,
+  ): void {
     let term = this.terminals.get(sessionId);
     if (!term) {
-      const shell = process.env.SHELL || "/bin/bash";
-      const pty = spawn(shell, ["-l"], {
+      const [file, ...args] = command ?? [process.env.SHELL || "/bin/bash", "-l"];
+      const pty = spawn(file!, args, {
         name: "xterm-256color",
         cols: clamp(cols, 20, 500),
         rows: clamp(rows, 5, 200),
@@ -38,6 +47,7 @@ export class Terminals {
       pty.onExit(({ exitCode }) => {
         this.send(created, { type: "term_exit", sessionId, code: exitCode });
         if (this.terminals.get(sessionId) === created) this.terminals.delete(sessionId);
+        onExit?.(exitCode);
       });
     } else {
       term.pty.resize(clamp(cols, 20, 500), clamp(rows, 5, 200));

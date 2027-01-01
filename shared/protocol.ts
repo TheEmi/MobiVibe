@@ -23,6 +23,10 @@ export interface HarnessInfo {
   canLoad: boolean;
   /** Whether the harness can list saved sessions (ACP session/list). */
   canList: boolean;
+  /** Whether it has a sign-in command MobiVibe can run (Settings → Sign in). */
+  canLogin: boolean;
+  /** Open sessions on it: restarting its process closes them (they can be reopened). */
+  liveSessions: number;
 }
 
 /**
@@ -120,6 +124,17 @@ export type ClientMessage =
   | { type: "voice_audio"; id: string; data: string }
   | { type: "voice_stop"; id: string }
   | { type: "voice_cancel"; id: string };
+
+/** An environment variable for the agents, as the settings list shows it: never the value. */
+export interface SecretInfo {
+  name: string;
+  /** The last characters of long values, to tell keys apart. */
+  hint: string | null;
+  updatedAt: string;
+}
+
+/** Terminal ids of sign-in terminals: `login:<harness id>`. */
+export const LOGIN_TERMINAL = "login:";
 
 /** Gateway → client over the WebSocket. */
 export type ServerMessage =

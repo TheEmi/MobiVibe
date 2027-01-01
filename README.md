@@ -123,6 +123,16 @@ repository under `~/.config/mobivibe/checkpoints/`: your own repository, index a
 are never touched, folders without git work too, and `.gitignore` files apply. The home folder
 itself isn't checkpointed (too big).
 
+**Settings** (sidebar → Settings):
+- *Agent keys*: API keys and tokens (`ANTHROPIC_API_KEY`, `GH_TOKEN`, ...) for the agents and
+  terminals, stored in `~/.config/mobivibe/secrets.json` (readable only by the gateway's user)
+  and never sent back to the app. Idle agents restart to pick them up; agents with open
+  sessions offer a restart.
+- *Sign in*: runs the agent's own sign-in (`omp login`, `opencode auth login`) in a terminal,
+  with the provider list as a searchable list, a button for the sign-in page, and a box to paste
+  back the address the browser ended on (the provider sends it to the server's `localhost`,
+  which your phone can't reach: pasting it finishes the login).
+
 **Approvals** (in a session's ⚙ menu, or when starting one): *Ask me every time*, *Allow
 reading and editing files in this folder*, or *Allow everything*. The middle one approves
 reads, searches, edits and moves only when every file involved is inside the session folder,

@@ -11,7 +11,7 @@ import { activeSession, connection, disconnect, openSessionView, showError, stat
 import { ago, basename } from "../lib/util.ts";
 import type { SessionSummary } from "../../../shared/protocol.ts";
 
-export function Sidebar(props: { onNew: () => void }) {
+export function Sidebar(props: { onNew: () => void; onSettings: () => void }) {
   const [query, setQuery] = createSignal("");
   const matches = createMemo(() => {
     const q = query().trim().toLowerCase();
@@ -100,6 +100,9 @@ export function Sidebar(props: { onNew: () => void }) {
         <span class="small muted">
           {state.harnesses.filter((h) => h.available).map((h) => h.name).join(" · ") || "no harnesses found"}
         </span>
+        <button class="link-btn" onClick={() => props.onSettings()}>
+          Settings
+        </button>
         <button class="link-btn" onClick={() => disconnect()}>
           Sign out
         </button>

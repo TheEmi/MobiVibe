@@ -65,6 +65,8 @@ export class Harness {
       // Before the first start we don't know; assume yes and let the request fail.
       canLoad: caps ? Boolean(caps.loadSession) : true,
       canList: caps ? Boolean(caps.sessionCapabilities?.list) : true,
+      canLogin: this.def.login?.[0] !== undefined && commandExists(this.def.login[0]),
+      liveSessions: 0, // filled in by the hub
     };
   }
 
@@ -91,6 +93,10 @@ export class Harness {
       }
       throw error;
     }
+  }
+
+  get isRunning(): boolean {
+    return this.running !== null;
   }
 
   stop(): void {
