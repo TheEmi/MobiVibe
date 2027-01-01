@@ -70,6 +70,12 @@ export class Preview {
 
   handle(req: IncomingMessage, res: ServerResponse): void {
     const url = new URL(req.url ?? "/", "http://preview");
+    if (url.pathname === "/__mobivibe/ping") {
+      // The client checks that previews are reachable at this address before framing one.
+      res.writeHead(204, { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" });
+      res.end();
+      return;
+    }
     if (url.pathname === "/__mobivibe/enter") {
       const code = url.searchParams.get("code") ?? "";
       const target = this.codes.get(code);

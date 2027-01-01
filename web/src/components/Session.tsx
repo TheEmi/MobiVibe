@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, lazy, Match, Show, Switch } from "solid-js";
 import type { SessionConfigOption, SessionConfigSelectOption } from "@agentclientprotocol/sdk";
-import { follow, openSessionView, setApprovals, setConfigOption, setMode, state } from "../lib/store.ts";
+import { follow, setApprovals, setConfigOption, setDrawerOpen, setMode, state } from "../lib/store.ts";
+import { Icon, type IconName } from "./Icon.tsx";
 import type { ApprovalPolicy } from "../../../shared/protocol.ts";
 import { basename } from "../lib/util.ts";
 import { ChatPanel } from "./ChatPanel.tsx";
@@ -12,12 +13,12 @@ import { PreviewPanel } from "./PreviewPanel.tsx";
 const TerminalPanel = lazy(() => import("./TerminalPanel.tsx"));
 
 type Tab = "chat" | "files" | "git" | "terminal" | "preview";
-const TABS: { id: Tab; label: string }[] = [
-  { id: "chat", label: "Chat" },
-  { id: "files", label: "Files" },
-  { id: "git", label: "Git" },
-  { id: "terminal", label: "Terminal" },
-  { id: "preview", label: "Preview" },
+const TABS: { id: Tab; label: string; icon: IconName }[] = [
+  { id: "chat", label: "Chat", icon: "message" },
+  { id: "files", label: "Files", icon: "folder" },
+  { id: "git", label: "Git", icon: "git-branch" },
+  { id: "terminal", label: "Terminal", icon: "terminal" },
+  { id: "preview", label: "Preview", icon: "window" },
 ];
 
 const APPROVALS: { id: ApprovalPolicy; label: string }[] = [
@@ -56,8 +57,8 @@ export function Session(props: { sessionId: string }) {
   return (
     <section class="session-screen">
       <header class="chat-head">
-        <button class="icon-btn back" aria-label="Back" onClick={() => openSessionView(null)}>
-          ‹
+        <button class="icon-btn menu-btn" aria-label="Sessions" onClick={() => setDrawerOpen(true)}>
+          <Icon name="menu" size={20} />
         </button>
         <div class="chat-title">
           <div class="chat-name">{summary()?.title || basename(summary()?.cwd ?? "Session")}</div>
@@ -80,7 +81,7 @@ export function Session(props: { sessionId: string }) {
             aria-label="Session settings"
             onClick={() => setSettingsOpen((o) => !o)}
           >
-            ⚙
+            <Icon name="sliders" size={18} />
           </button>
         </Show>
       </header>
@@ -93,7 +94,8 @@ export function Session(props: { sessionId: string }) {
         <For each={TABS}>
           {(t) => (
             <button role="tab" aria-selected={tab() === t.id ? "true" : "false"} class={{ active: tab() === t.id }} onClick={() => choose(t.id)}>
-              {t.label}
+              <Icon name={t.icon} size={16} />
+              <span>{t.label}</span>
             </button>
           )}
         </For>

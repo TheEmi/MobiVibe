@@ -8,6 +8,7 @@ import type { Socket } from "node:net";
 import { homedir } from "node:os";
 import { LOGIN_TERMINAL } from "../../shared/protocol.ts";
 import type { Secrets } from "./secrets.ts";
+import type { Tailscale } from "./tailscale.ts";
 import type { Config } from "./config.ts";
 import { errorMessage, type Hub, type Subscriber } from "./hub.ts";
 import type { Preview } from "./preview.ts";
@@ -48,9 +49,10 @@ export interface Services {
   preview: Preview | null;
   voice: Voice | null;
   secrets: Secrets;
+  tailscale: Tailscale;
 }
 
-export function startServer(config: Config, { hub, terminals, push, preview, voice, secrets }: Services) {
+export function startServer(config: Config, { hub, terminals, push, preview, voice, secrets, tailscale }: Services) {
   const tokenOk = (candidate: string | undefined): boolean => {
     if (!candidate) return false;
     const a = Buffer.from(candidate);
@@ -75,14 +77,23 @@ export function startServer(config: Config, { hub, terminals, push, preview, voi
   };
 
   /** Where the client opens previews, as seen from this request; null = the gateway's host on the preview port. */
+  /**
+   * "//host" (no scheme) means: the same scheme as the page, which a TLS-terminating proxy in
+   * front (Cloudflare, say) may hide from us.
+   */
   function previewUrlFor(req: IncomingMessage): string | null {
     if (config.previewUrl) return config.previewUrl;
     if (config.previewHost === "auto") {
       const host = hostOf(req);
-      const https = req.headers["x-forwarded-proto"] === "https";
-      return https && host && !host.includes(":") && !host.startsWith("preview.") ? `https://preview.${host}` : null;
+      const name = host.replace(/:\d+$/, "");
+      if (!preview || !name || name.startsWith("preview.")) return null;
+      // tailscale serve: one name per machine, so previews are served on their own port.
+      if (name.endsWith(".ts.net")) return `https://${name}:${preview.port}`;
+      // Opened on a port, an address or a one-word name: previews are on the preview port.
+      if (host.includes(":") || name === "localhost" || !name.includes(".") || /^[\d.]+$/.test(name)) return null;
+      return `//preview.${name}`;
     }
-    return config.previewHost ? `https://${config.previewHost}` : null;
+    return config.previewHost ? `//${config.previewHost}` : null;
   }
 
   async function handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -181,6 +192,23 @@ export function startServer(config: Config, { hub, terminals, push, preview, voi
           return sendJson(res, 200, hub.harnessInfo());
         }
 
+        // ---- tailscale ----
+        case "GET /api/tailscale":
+          return sendJson(res, 200, await tailscale.status());
+        case "POST /api/tailscale/up": {
+          const body = (await readJson(req)) as { authKey?: unknown };
+          await tailscale.up(typeof body.authKey === "string" && body.authKey.trim() ? body.authKey.trim() : undefined);
+          return sendJson(res, 200, await tailscale.status());
+        }
+        case "POST /api/tailscale/logout":
+          await tailscale.logout();
+          return sendJson(res, 200, await tailscale.status());
+        case "POST /api/tailscale/serve": {
+          const body = (await readJson(req)) as { on?: unknown };
+          await tailscale.serve(body.on === true);
+          return sendJson(res, 200, await tailscale.status());
+        }
+
         // ---- live preview ----
         case "GET /api/preview/ports": {
           if (!preview) return sendJson(res, 404, { error: "Live preview is turned off (previewPort: 0)." });
@@ -267,7 +295,8 @@ export function startServer(config: Config, { hub, terminals, push, preview, voi
       const hostname = host.replace(/:\d+$/, "");
       frames.push(`${https ? "https" : "http"}://${hostname}:${preview.port}`);
       const url = previewUrlFor(req);
-      if (url) frames.push(new URL(url).origin);
+      // A scheme-less source matches the page's own scheme.
+      if (url) frames.push(url.startsWith("//") ? url.slice(2) : new URL(url).origin);
     }
     return [
       "default-src 'self'",
@@ -276,7 +305,8 @@ export function startServer(config: Config, { hub, terminals, push, preview, voi
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob:",
       "font-src 'self'",
-      `connect-src 'self' ws://${host} wss://${host}`,
+      // The preview address too: the client checks that it answers.
+      `connect-src 'self' ws://${host} wss://${host} ${frames.join(" ")}`.trim(),
       `frame-src ${frames.length ? frames.join(" ") : "'none'"}`,
       "worker-src 'self' blob:",
       "media-src 'self' blob:",

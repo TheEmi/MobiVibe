@@ -4,6 +4,7 @@ import type { Item } from "../lib/transcript.ts";
 import { connection, openSessionView, rewindTo, showError, state } from "../lib/store.ts";
 import type { ChangedFile } from "../../../shared/protocol.ts";
 import { UnifiedDiff } from "./UnifiedDiff.tsx";
+import { Icon } from "./Icon.tsx";
 
 type CheckpointItem = Extract<Item, { kind: "checkpoint" }>;
 type RewindItem = Extract<Item, { kind: "rewind" }>;
@@ -31,7 +32,7 @@ export function CheckpointCard(props: { sessionId: string; item: CheckpointItem 
           {props.item.files.length} {props.item.files.length === 1 ? "file" : "files"} changed
         </span>
         <button class="btn small" disabled={running()} onClick={undo} title="Rewind files to before this turn">
-          ↺ Undo turn
+          <Icon name="undo" size={14} /> Undo turn
         </button>
       </div>
       <FileDiffs sessionId={props.sessionId} files={props.item.files} from={props.item.before} to={props.item.after} />
@@ -49,7 +50,7 @@ export function RewindCard(props: { sessionId: string; item: RewindItem }) {
     <div class="turn-card rewound">
       <div class="turn-head">
         <span class="turn-title">
-          ↺ Rewound {props.item.files.length} {props.item.files.length === 1 ? "file" : "files"}
+          <Icon name="undo" size={14} /> Rewound {props.item.files.length} {props.item.files.length === 1 ? "file" : "files"}
         </span>
         <Show when={props.item.files.length > 0}>
           <button class="btn small" disabled={running()} onClick={redo}>

@@ -7,9 +7,10 @@ import {
   type NotifyState,
 } from "../lib/platform.ts";
 import { api } from "../lib/api.ts";
-import { activeSession, connection, disconnect, openSessionView, showError, state } from "../lib/store.ts";
+import { activeSession, connection, disconnect, openSessionView, setDrawerOpen, showError, state } from "../lib/store.ts";
 import { ago, basename } from "../lib/util.ts";
 import type { SessionSummary } from "../../../shared/protocol.ts";
+import { Icon } from "./Icon.tsx";
 
 export function Sidebar(props: { onNew: () => void; onSettings: () => void }) {
   const [query, setQuery] = createSignal("");
@@ -50,7 +51,7 @@ export function Sidebar(props: { onNew: () => void; onSettings: () => void }) {
       </button>
       <Show when={!s.live}>
         <button class="icon-btn small session-delete" aria-label={`Delete ${s.title || basename(s.cwd)}`} onClick={() => void remove(s)}>
-          ✕
+          <Icon name="x" size={15} />
         </button>
       </Show>
     </div>
@@ -62,9 +63,14 @@ export function Sidebar(props: { onNew: () => void; onSettings: () => void }) {
         <div class="brand">
           MobiVibe <span class={["link", state.link]} title={state.link} />
         </div>
-        <button class="btn primary" onClick={() => props.onNew()}>
-          + New
-        </button>
+        <div class="side-head-actions">
+          <button class="btn primary" onClick={() => props.onNew()}>
+            <Icon name="plus" size={17} /> New
+          </button>
+          <button class="icon-btn drawer-close" aria-label="Close" onClick={() => setDrawerOpen(false)}>
+            <Icon name="x" />
+          </button>
+        </div>
       </header>
 
       <Show when={state.sessions.length > 0}>
@@ -97,14 +103,11 @@ export function Sidebar(props: { onNew: () => void; onSettings: () => void }) {
 
       <NotificationsToggle />
       <footer class="side-foot">
-        <span class="small muted">
-          {state.harnesses.filter((h) => h.available).map((h) => h.name).join(" · ") || "no harnesses found"}
-        </span>
-        <button class="link-btn" onClick={() => props.onSettings()}>
-          Settings
+        <button class="foot-btn" onClick={() => props.onSettings()}>
+          <Icon name="settings" size={17} /> Settings
         </button>
-        <button class="link-btn" onClick={() => disconnect()}>
-          Sign out
+        <button class="foot-btn" onClick={() => disconnect()}>
+          <Icon name="log-out" size={17} /> Sign out
         </button>
       </footer>
     </aside>

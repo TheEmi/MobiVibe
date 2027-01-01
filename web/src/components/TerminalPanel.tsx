@@ -3,17 +3,18 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { attachTerminal, terminal as term } from "../lib/store.ts";
+import { Icon, type IconName } from "./Icon.tsx";
 
 const touch = window.matchMedia("(pointer: coarse)").matches;
 
 /** Keys phone keyboards lack. */
-const EXTRA_KEYS: { label: string; data: string }[] = [
+const EXTRA_KEYS: { label: string; icon?: IconName; data: string }[] = [
   { label: "Esc", data: "\x1b" },
   { label: "Tab", data: "\t" },
-  { label: "↑", data: "\x1b[A" },
-  { label: "↓", data: "\x1b[B" },
-  { label: "←", data: "\x1b[D" },
-  { label: "→", data: "\x1b[C" },
+  { label: "↑", icon: "arrow-up", data: "\x1b[A" },
+  { label: "↓", icon: "arrow-down", data: "\x1b[B" },
+  { label: "←", icon: "arrow-left", data: "\x1b[D" },
+  { label: "→", icon: "arrow-right", data: "\x1b[C" },
   { label: "|", data: "|" },
   { label: "~", data: "~" },
   { label: "/", data: "/" },
@@ -152,7 +153,7 @@ export default function TerminalPanel(props: {
                   xterm?.focus();
                 }}
               >
-                {key.label}
+                {key.icon ? <Icon name={key.icon} size={16} label={key.label} /> : key.label}
               </button>
             )}
           </For>

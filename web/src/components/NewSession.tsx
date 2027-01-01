@@ -3,6 +3,7 @@ import { api } from "../lib/api.ts";
 import type { ApprovalPolicy } from "../../../shared/protocol.ts";
 import { connection, openSessionView, showError, state } from "../lib/store.ts";
 import type { DirListing, SessionSummary } from "../../../shared/protocol.ts";
+import { Icon } from "./Icon.tsx";
 
 export function NewSession(props: { onClose: () => void }) {
   const available = createMemo(() => state.harnesses.filter((h) => h.available));
@@ -83,7 +84,7 @@ export function NewSession(props: { onClose: () => void }) {
         <header class="modal-head">
           <h2>New session</h2>
           <button class="icon-btn" aria-label="Close" onClick={() => props.onClose()}>
-            ✕
+            <Icon name="x" />
           </button>
         </header>
 
@@ -114,8 +115,8 @@ export function NewSession(props: { onClose: () => void }) {
           <span>Project folder</span>
           <div class="picker">
             <div class="picker-path">
-              <button class="icon-btn" disabled={!listing()?.parent} onClick={() => go(listing()?.parent ?? undefined)}>
-                ↑
+              <button class="icon-btn" disabled={!listing()?.parent} onClick={() => go(listing()?.parent ?? undefined)} aria-label="Parent folder">
+                <Icon name="arrow-up" size={16} />
               </button>
               <code>
                 <bdi dir="ltr">{listing()?.path ?? "…"}</bdi>
@@ -134,7 +135,7 @@ export function NewSession(props: { onClose: () => void }) {
               <For each={visibleDirs()} fallback={<div class="empty small">No subfolders</div>}>
                 {(dir) => (
                   <button class="picker-item" onClick={() => go(`${listing()!.path.replace(/\/$/, "")}/${dir}`)}>
-                    📁 {dir}
+                    <Icon name="folder" size={16} class="muted" /> {dir}
                   </button>
                 )}
               </For>

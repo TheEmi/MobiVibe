@@ -2,7 +2,8 @@ import { createMemo, createSignal, For, lazy, onSettled, Show } from "solid-js";
 import { api } from "../lib/api.ts";
 import { connection, refreshHarnesses, showError, state, terminal } from "../lib/store.ts";
 import { ago } from "../lib/util.ts";
-import { LOGIN_TERMINAL, type HarnessInfo, type SecretInfo } from "../../../shared/protocol.ts";
+import { LOGIN_TERMINAL, type HarnessInfo, type SecretInfo, type TailscaleStatus } from "../../../shared/protocol.ts";
+import { Icon } from "./Icon.tsx";
 
 const TerminalPanel = lazy(() => import("./TerminalPanel.tsx"));
 
@@ -81,7 +82,7 @@ export function Settings(props: { onClose: () => void }) {
         <div class="modal-head">
           <h2>Settings</h2>
           <button class="icon-btn" aria-label="Close" onClick={() => props.onClose()}>
-            ✕
+            <Icon name="x" />
           </button>
         </div>
 
@@ -103,7 +104,7 @@ export function Settings(props: { onClose: () => void }) {
                           {s.hint ?? "set"} · {ago(s.updatedAt)}
                         </span>
                         <button class="icon-btn small" aria-label={`Remove ${s.name}`} onClick={() => void remove(s)}>
-                          ✕
+                          <Icon name="x" size={15} />
                         </button>
                       </div>
                     )}
@@ -149,6 +150,8 @@ export function Settings(props: { onClose: () => void }) {
             )}
           </For>
         </section>
+
+        <TailscaleSection />
 
         <Show when={loginable().length > 0}>
           <section>
@@ -297,5 +300,158 @@ function LoginPanel(props: { harness: HarnessInfo; onClose: () => void }) {
         </button>
       </div>
     </div>
+  );
+}
+
+/** Tailscale on the server: sign in, then reach MobiVibe (and previews) on your tailnet with HTTPS. */
+function TailscaleSection() {
+  const [ts, setTs] = createSignal<TailscaleStatus | null>(null);
+  const [busy, setBusy] = createSignal(false);
+  const [authKey, setAuthKey] = createSignal("");
+
+  const load = async () => {
+    try {
+      setTs(await api.tailscale(connection()));
+    } catch (error) {
+      showError(error);
+    }
+  };
+
+  onSettled(() => {
+    void load();
+    // While signing in, notice when the browser sign-in is done.
+    const timer = setInterval(() => {
+      const s = ts();
+      if (s && s.state !== "Running" && s.authUrl) void load();
+    }, 2500);
+    return () => clearInterval(timer);
+  });
+
+  const act = async (fn: () => Promise<TailscaleStatus>) => {
+    setBusy(true);
+    try {
+      setTs(await fn());
+    } catch (error) {
+      showError(error);
+      void load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const signIn = (e?: SubmitEvent) => {
+    e?.preventDefault();
+    const key = authKey().trim();
+    setAuthKey("");
+    void act(() => api.tailscaleUp(connection(), key || undefined));
+  };
+
+  return (
+    <section>
+      <h3>
+        <Icon name="network" size={16} class="inline" /> Tailscale
+      </h3>
+      <p class="small muted">
+        Reach MobiVibe from your devices over your private tailnet, with HTTPS and without opening ports.
+      </p>
+      <Show when={ts()} fallback={<div class="small muted">Checking…</div>}>
+        {(s) => (
+          <>
+            <Show when={s().error}>{(e) => <div class="notice error">{e()}</div>}</Show>
+            <Show
+              when={s().installed}
+              fallback={
+                <div class="notice">
+                  Tailscale isn't installed on the server. The Docker image includes it; elsewhere, install it from{" "}
+                  <a href="https://tailscale.com/download" target="_blank" rel="noopener noreferrer">
+                    tailscale.com/download
+                  </a>
+                  .
+                </div>
+              }
+            >
+              <Show
+                when={s().state === "Running"}
+                fallback={
+                  <>
+                    <Show
+                      when={s().authUrl}
+                      fallback={
+                        <div class="row wrap">
+                          <button class="btn primary" disabled={busy()} onClick={() => signIn()}>
+                            {busy() ? "Starting…" : "Sign in to Tailscale"}
+                          </button>
+                        </div>
+                      }
+                    >
+                      {(url) => (
+                        <div class="login-step">
+                          <span class="small">Approve this server in your Tailscale account:</span>
+                          <a class="btn primary" href={url()} target="_blank" rel="noopener noreferrer">
+                            <Icon name="external-link" size={16} /> Open Tailscale sign-in
+                          </a>
+                          <span class="small muted">This page updates by itself when you're done.</span>
+                        </div>
+                      )}
+                    </Show>
+                    <details class="small">
+                      <summary>Use an auth key instead</summary>
+                      <form class="row" onSubmit={signIn}>
+                        <input
+                          class="grow"
+                          type="password"
+                          placeholder="tskey-auth-…"
+                          aria-label="Tailscale auth key"
+                          autocomplete="off"
+                          value={authKey()}
+                          onInput={(e) => setAuthKey(e.currentTarget.value)}
+                        />
+                        <button class="btn" disabled={busy() || !authKey().trim()}>
+                          Connect
+                        </button>
+                      </form>
+                    </details>
+                  </>
+                }
+              >
+                <div class="ts-status">
+                  <span class="dot ok" /> Connected as <b>{s().name}</b>
+                  <Show when={s().tailnet}>{(t) => <span class="muted"> · {t()}</span>}</Show>
+                </div>
+                <div class="notify-row">
+                  <span class="small">Serve MobiVibe and its previews on the tailnet</span>
+                  <button
+                    class={["switch", { on: s().serving }]}
+                    role="switch"
+                    aria-checked={s().serving ? "true" : "false"}
+                    aria-label="Serve MobiVibe on the tailnet"
+                    disabled={busy()}
+                    onClick={() => void act(() => api.tailscaleServe(connection(), !s().serving))}
+                  >
+                    <span />
+                  </button>
+                </div>
+                <Show when={s().serving && s().url}>
+                  {(url) => (
+                    <div class="small">
+                      Open <a href={url()} target="_blank" rel="noopener noreferrer">{url()}</a> on any device in your tailnet.
+                    </div>
+                  )}
+                </Show>
+                <div class="row">
+                  <button
+                    class="btn small"
+                    disabled={busy()}
+                    onClick={() => confirm("Sign this server out of Tailscale?") && void act(() => api.tailscaleLogout(connection()))}
+                  >
+                    Sign out of Tailscale
+                  </button>
+                </div>
+              </Show>
+            </Show>
+          </>
+        )}
+      </Show>
+    </section>
   );
 }

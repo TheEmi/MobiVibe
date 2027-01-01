@@ -3,20 +3,21 @@ import type { ToolCallContent } from "@agentclientprotocol/sdk";
 import type { Item } from "../lib/transcript.ts";
 import { blockText } from "../lib/transcript.ts";
 import { DiffView } from "./DiffView.tsx";
+import { Icon, type IconName } from "./Icon.tsx";
 
 type ToolItem = Extract<Item, { kind: "tool" }>;
 
-const ICONS: Record<string, string> = {
-  read: "📖",
-  edit: "✏️",
-  delete: "🗑️",
-  move: "📦",
-  search: "🔎",
-  execute: "▶",
-  think: "💭",
-  fetch: "🌐",
-  switch_mode: "🔀",
-  other: "🔧",
+const ICONS: Record<string, IconName> = {
+  read: "book",
+  edit: "pencil",
+  delete: "trash",
+  move: "move",
+  search: "search",
+  execute: "terminal",
+  think: "lightbulb",
+  fetch: "globe",
+  switch_mode: "shuffle",
+  other: "wrench",
 };
 
 const STATUS: Record<string, string> = {
@@ -40,7 +41,7 @@ export function ToolCard(props: { item: ToolItem }) {
   return (
     <div class={["tool", `st-${props.item.status}`]}>
       <button class="tool-head" disabled={!hasBody()} onClick={() => setOpen((o) => !o)}>
-        <span class="tool-icon">{ICONS[props.item.toolKind ?? "other"] ?? ICONS.other}</span>
+        <span class="tool-icon"><Icon name={ICONS[props.item.toolKind ?? "other"] ?? "wrench"} size={15} /></span>
         <span class="tool-title">{props.item.title}</span>
         <span class={["chip", `st-${props.item.status}`]}>{STATUS[props.item.status] ?? props.item.status}</span>
       </button>

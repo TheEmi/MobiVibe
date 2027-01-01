@@ -46,7 +46,11 @@ export { activeSession };
 
 export function openSessionView(sessionId: string | null): void {
   location.hash = sessionId ? `#/s/${encodeURIComponent(sessionId)}` : "#/";
+  setDrawerOpen(false);
 }
+
+/** On phones the session list is a drawer over the screen. */
+export const [drawerOpen, setDrawerOpen] = createSignal(false);
 
 window.addEventListener("hashchange", () => {
   setActiveSession(routeSession());

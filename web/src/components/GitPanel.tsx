@@ -3,6 +3,7 @@ import { api } from "../lib/api.ts";
 import { connection, showError, state } from "../lib/store.ts";
 import type { GitFile, GitResult, GitStatus } from "../../../shared/protocol.ts";
 import { UnifiedDiff } from "./UnifiedDiff.tsx";
+import { Icon } from "./Icon.tsx";
 
 const LABELS: Record<string, string> = {
   M: "modified",
@@ -85,7 +86,7 @@ export function GitPanel(props: { sessionId: string }) {
           {(st) => (
             <Show when={st().isRepo} fallback={<div class="empty">This folder isn't a git repository.</div>}>
               <div class="git-head">
-                <span class="branch">⎇ {st().branch ?? "detached"}</span>
+                <span class="branch"><Icon name="git-branch" size={15} /> {st().branch ?? "detached"}</span>
                 <Show when={st().upstream}>
                   <span class="muted small">
                     {st().upstream}
@@ -95,7 +96,7 @@ export function GitPanel(props: { sessionId: string }) {
                 </Show>
                 <span class="spacer" />
                 <button class="icon-btn" aria-label="Refresh" onClick={() => refresh()}>
-                  ↻
+                  <Icon name="refresh" size={17} />
                 </button>
               </div>
 
@@ -161,7 +162,7 @@ export function GitPanel(props: { sessionId: string }) {
           <div class="viewer">
             <div class="viewer-head">
               <button class="icon-btn" aria-label="Back to changes" onClick={() => setSelected(null)}>
-                ‹
+                <Icon name="chevron-left" size={20} />
               </button>
               <code class="viewer-path">{sel().path}</code>
               <span class="chip">{sel().staged ? "staged" : "unstaged"}</span>
@@ -209,7 +210,7 @@ function Section(props: {
                   aria-label={props.staged ? `Unstage ${file.path}` : `Stage ${file.path}`}
                   onClick={() => props.onToggle(file)}
                 >
-                  {props.staged ? "−" : "+"}
+                  <Icon name={props.staged ? "minus" : "plus"} size={15} />
                 </button>
               </div>
             );

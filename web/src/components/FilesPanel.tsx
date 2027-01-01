@@ -4,6 +4,7 @@ import { connection, showError } from "../lib/store.ts";
 import { formatBytes } from "../lib/util.ts";
 import type { FileContent, FileListing } from "../../../shared/protocol.ts";
 import { Markdown } from "./Markdown.tsx";
+import { Icon } from "./Icon.tsx";
 
 /** Browse and read the files in the session's folder. */
 export function FilesPanel(props: { sessionId: string }) {
@@ -50,8 +51,8 @@ export function FilesPanel(props: { sessionId: string }) {
         fallback={
           <>
             <div class="crumbs">
-              <button class="crumb" onClick={() => openDir("")}>
-                ⌂
+              <button class="crumb" onClick={() => openDir("")} aria-label="Project folder">
+                <Icon name="home" size={15} />
               </button>
               <For each={crumbs()}>
                 {(c) => (
@@ -72,7 +73,7 @@ export function FilesPanel(props: { sessionId: string }) {
                     class="file-row"
                     onClick={() => (entry.type === "dir" ? openDir(join(entry.name)) : openFile(join(entry.name)))}
                   >
-                    <span class="file-icon">{entry.type === "dir" ? "📁" : "📄"}</span>
+                    <span class={["file-icon", entry.type]}><Icon name={entry.type === "dir" ? "folder" : "file"} size={16} /></span>
                     <span class="file-name">{entry.name}</span>
                     <Show when={entry.type === "file"}>
                       <span class="muted small">{formatBytes(entry.size)}</span>
@@ -88,7 +89,7 @@ export function FilesPanel(props: { sessionId: string }) {
           <div class="viewer">
             <div class="viewer-head">
               <button class="icon-btn" aria-label="Back to folder" onClick={() => setFile(null)}>
-                ‹
+                <Icon name="chevron-left" size={20} />
               </button>
               <code class="viewer-path">{f().path}</code>
               <Show when={f().path.endsWith(".md") && f().text !== null}>
@@ -97,7 +98,7 @@ export function FilesPanel(props: { sessionId: string }) {
                 </button>
               </Show>
               <button class="icon-btn" aria-label="Reload" onClick={() => openFile(f().path)}>
-                ↻
+                <Icon name="refresh" size={17} />
               </button>
             </div>
             <Show

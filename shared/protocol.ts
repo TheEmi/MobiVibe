@@ -133,6 +133,24 @@ export interface SecretInfo {
   updatedAt: string;
 }
 
+/** Tailscale on the gateway's machine, as the settings show it. */
+export interface TailscaleStatus {
+  installed: boolean;
+  /** system = the machine's tailscaled; own = one the gateway runs (userspace); none = no daemon available. */
+  mode: "system" | "own" | "none";
+  /** Tailscale's backend state (NeedsLogin, Starting, Running, Stopped, ...), or NoDaemon. */
+  state: string;
+  /** While signing in: the page to open. */
+  authUrl?: string | null;
+  /** This machine's name on the tailnet, e.g. mobivibe.tail1234.ts.net. */
+  name?: string | null;
+  tailnet?: string | null;
+  /** Whether MobiVibe is served on the tailnet (tailscale serve). */
+  serving?: boolean;
+  url?: string | null;
+  error: string | null;
+}
+
 /** Terminal ids of sign-in terminals: `login:<harness id>`. */
 export const LOGIN_TERMINAL = "login:";
 

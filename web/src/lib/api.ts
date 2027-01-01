@@ -11,6 +11,7 @@ import type {
   PreviewPorts,
   SecretInfo,
   SessionSummary,
+  TailscaleStatus,
 } from "../../../shared/protocol.ts";
 
 /** Where the gateway is and how to authenticate. */
@@ -94,6 +95,10 @@ export const api = {
   setSecret: (c: Connection, name: string, value: string) => call<SecretInfo[]>(c, "/api/secrets", { name, value }),
   deleteSecret: (c: Connection, name: string) => call<SecretInfo[]>(c, "/api/secrets/delete", { name }),
   restartHarness: (c: Connection, harnessId: string) => call<HarnessInfo[]>(c, "/api/harnesses/restart", { harnessId }),
+  tailscale: (c: Connection) => call<TailscaleStatus>(c, "/api/tailscale"),
+  tailscaleUp: (c: Connection, authKey?: string) => call<TailscaleStatus>(c, "/api/tailscale/up", { authKey }),
+  tailscaleLogout: (c: Connection) => call<TailscaleStatus>(c, "/api/tailscale/logout", {}),
+  tailscaleServe: (c: Connection, on: boolean) => call<TailscaleStatus>(c, "/api/tailscale/serve", { on }),
   dirs: (c: Connection, path?: string) =>
     call<DirListing>(c, `/api/dirs${path ? `?path=${encodeURIComponent(path)}` : ""}`),
   files: (c: Connection, sessionId: string, path: string) =>

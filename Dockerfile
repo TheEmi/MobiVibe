@@ -46,7 +46,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  # GitHub CLI, for `gh auth login` and pull requests from the agents
  && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli.gpg \
  && echo "deb [signed-by=/usr/share/keyrings/githubcli.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
- && apt-get update && apt-get install -y --no-install-recommends gh \
+# Tailscale: the gateway runs its own tailscaled in userspace mode (Settings → Tailscale)
+ && curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg -o /usr/share/keyrings/tailscale-archive-keyring.gpg \
+ && curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.tailscale-keyring.list -o /etc/apt/sources.list.d/tailscale.list \
+ && apt-get update && apt-get install -y --no-install-recommends gh tailscale \
  && rm -rf /var/lib/apt/lists/*
 
 # Coding agents. omp's installer checks the binary's signed checksum.

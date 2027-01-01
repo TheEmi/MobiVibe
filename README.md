@@ -133,6 +133,12 @@ itself isn't checkpointed (too big).
   back the address the browser ended on (the provider sends it to the server's `localhost`,
   which your phone can't reach: pasting it finishes the login).
 
+- *Tailscale*: signs the server in to your tailnet (a sign-in link, or an auth key) and serves
+  MobiVibe on `https://<name>.<tailnet>.ts.net` and previews on port 8788 there, with
+  `tailscale serve`. It uses the machine's tailscaled if it has one (MobiVibe's user must be its
+  operator: `sudo tailscale set --operator=$USER`); otherwise, as in the Docker image, the
+  gateway runs its own in userspace mode, its state in `~/.config/mobivibe/tailscale`.
+
 **Approvals** (in a session's ⚙ menu, or when starting one): *Ask me every time*, *Allow
 reading and editing files in this folder*, or *Allow everything*. The middle one approves
 reads, searches, edits and moves only when every file involved is inside the session folder,
@@ -188,8 +194,9 @@ based), add it like any other app:
 3. **Volume:** one at `/home/mobivibe` (40 GB is plenty). Projects, sessions, agent logins,
    the token and the SSH key live there and survive redeploys.
 4. **Networking:** HTTP port `8787`; two domains, `code.example.com` and
-   `preview.code.example.com`, both with HTTPS (previews need their own origin; behind an
-   HTTPS proxy the image serves them on `preview.<domain>` by itself).
+   `preview.code.example.com`, both on that port (previews need their own origin: opened on a
+   domain, MobiVibe serves them on `preview.<domain>` by itself). Or skip the domains and use
+   Settings → Tailscale.
 5. **Environment** (optional, as secrets): `ANTHROPIC_API_KEY` or other provider keys,
    `GH_TOKEN`, `MOBIVIBE_GIT_NAME` and `MOBIVIBE_GIT_EMAIL` for the agents' commits.
 6. **Deploy.** The log shows `open https://<your domain>/#token=...` and the SSH public key

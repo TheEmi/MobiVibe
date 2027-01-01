@@ -8,6 +8,7 @@ import { Markdown } from "./Markdown.tsx";
 import { PermissionCard } from "./PermissionCard.tsx";
 import { ToolCard } from "./ToolCard.tsx";
 import { CheckpointCard, ContinuedCard, RewindCard } from "./TurnCards.tsx";
+import { Icon } from "./Icon.tsx";
 
 /** Touch devices: Enter inserts a newline and the send button sends. */
 const coarsePointer = window.matchMedia("(pointer: coarse)").matches;
@@ -194,7 +195,7 @@ export function ChatPanel(props: { sessionId: string }) {
     if (v.status === "downloading") return `Getting the speech model ready (first time only) · ${Math.round((v.progress ?? 0) * 100)}%`;
     if (v.status === "loading" || v.status === "starting") return "Starting the microphone…";
     if (v.status === "finishing") return "Finishing…";
-    return "Listening… tap ■ when you're done";
+    return "Listening… tap stop when you're done";
   };
 
   return (
@@ -211,7 +212,7 @@ export function ChatPanel(props: { sessionId: string }) {
                         {it().text}
                         <Show when={it().attachments.length > 0}>
                           <div class="msg-files">
-                            <For each={it().attachments}>{(name) => <span class="chip">📎 {name}</span>}</For>
+                            <For each={it().attachments}>{(name) => <span class="chip"><Icon name="paperclip" size={13} /> {name}</span>}</For>
                           </div>
                         </Show>
                       </div>
@@ -307,12 +308,12 @@ export function ChatPanel(props: { sessionId: string }) {
               <For each={files()}>
                 {(pending, i) => (
                   <div class="attachment">
-                    <Show when={pending.preview} fallback={<span class="attachment-icon">📄</span>}>
+                    <Show when={pending.preview} fallback={<span class="attachment-icon"><Icon name="file" size={22} /></span>}>
                       {(src) => <img src={src()} alt="" />}
                     </Show>
                     <span class="attachment-name">{pending.file.name}</span>
                     <button class="icon-btn small" aria-label={`Remove ${pending.file.name}`} onClick={() => removeFile(i())}>
-                      ✕
+                      <Icon name="x" size={15} />
                     </button>
                   </div>
                 )}
@@ -337,7 +338,7 @@ export function ChatPanel(props: { sessionId: string }) {
               }}
             />
             <button class="icon-btn attach" aria-label="Attach files" onClick={() => picker?.click()}>
-              📎
+              <Icon name="paperclip" size={20} />
             </button>
             <textarea
               ref={(el) => (input = el)}
@@ -376,7 +377,7 @@ export function ChatPanel(props: { sessionId: string }) {
                 disabled={voice()?.status === "finishing"}
                 onClick={() => (voice() ? stopVoice() : void startVoice())}
               >
-                {voice() ? "■" : "🎤"}
+                <Icon name={voice() ? "stop" : "mic"} size={20} />
               </button>
             </Show>
             <Show
@@ -388,12 +389,12 @@ export function ChatPanel(props: { sessionId: string }) {
                   disabled={(!draft().trim() && files().length === 0) || sending()}
                   onClick={() => void submit()}
                 >
-                  ↑
+                  <Icon name="arrow-up" size={20} />
                 </button>
               }
             >
               <button class="send stop" aria-label="Stop" onClick={() => cancelTurn(props.sessionId)}>
-                ■
+                <Icon name="stop" size={20} />
               </button>
             </Show>
           </div>

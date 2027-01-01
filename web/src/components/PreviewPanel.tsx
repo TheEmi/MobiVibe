@@ -2,6 +2,7 @@ import { createSignal, For, onSettled, Show } from "solid-js";
 import { api } from "../lib/api.ts";
 import { platformKind } from "../lib/platform.ts";
 import { connection, showError } from "../lib/store.ts";
+import { Icon } from "./Icon.tsx";
 import type { PreviewPort, PreviewPorts } from "../../../shared/protocol.ts";
 
 /** Find the dev servers on the gateway's machine and show one, through the gateway's preview proxy. */
@@ -10,11 +11,15 @@ export function PreviewPanel(props: { sessionId: string; visible: boolean }) {
   const [error, setError] = createSignal<string | null>(null);
   const [frame, setFrame] = createSignal<{ port: number; url: string; key: number } | null>(null);
   const [manual, setManual] = createSignal("");
+  /** Whether the preview address answers: null = not checked yet. */
+  const [reachable, setReachable] = createSignal<boolean | null>(null);
+  let checked = "";
 
   const refresh = async () => {
     try {
       setInfo(await api.previewPorts(connection(), props.sessionId));
       setError(null);
+      void check();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -29,14 +34,40 @@ export function PreviewPanel(props: { sessionId: string; visible: boolean }) {
     return () => clearInterval(timer);
   });
 
-  /** Where the preview proxy is: the gateway's host on its preview port, unless configured. */
+  /**
+   * Where the preview proxy is: the address the gateway gives ("//host" = this page's scheme),
+   * or the gateway's host on its preview port.
+   */
   const origin = () => {
     const i = info();
     if (!i) return "";
-    if (i.previewUrl) return i.previewUrl.replace(/\/$/, "");
-    const base = new URL(connection().baseUrl || location.origin);
-    return `${base.protocol}//${base.hostname}:${i.previewPort}`;
+    const base = connection().baseUrl || location.origin;
+    if (i.previewUrl) return new URL(i.previewUrl, base).origin;
+    const b = new URL(base);
+    return `${b.protocol}//${b.hostname}:${i.previewPort}`;
   };
+
+  /** A preview address that doesn't answer shows as a blank frame: check first, and say why. */
+  const check = async () => {
+    const at = origin();
+    if (!at || at === checked) return;
+    checked = at;
+    setReachable(null);
+    try {
+      const res = await fetch(`${at}/__mobivibe/ping`, { signal: AbortSignal.timeout(5000), cache: "no-store" });
+      setReachable(res.status === 204);
+    } catch {
+      setReachable(false);
+    }
+  };
+  const previewHost = () => {
+    try {
+      return new URL(origin()).host;
+    } catch {
+      return "";
+    }
+  };
+  const appHost = () => new URL(connection().baseUrl || location.origin).hostname;
 
   const link = async (port: number) => origin() + (await api.previewOpen(connection(), port)).path;
 
@@ -83,11 +114,24 @@ export function PreviewPanel(props: { sessionId: string; visible: boolean }) {
           <div class="preview-list">
             <div class="preview-head">
               <span>Servers on the gateway's machine</span>
-              <button class="btn small" onClick={() => void refresh()}>
-                ⟳
+              <button class="icon-btn small" aria-label="Refresh" onClick={() => { checked = ""; void refresh(); }}>
+                <Icon name="refresh" size={16} />
               </button>
             </div>
             <Show when={error()}>{(e) => <div class="notice error">{e()}</div>}</Show>
+            <Show when={reachable() === false}>
+              <div class="notice warning">
+                <b>Previews can't be reached at {previewHost()}.</b> They need their own address, so a previewed app can't
+                read MobiVibe's login.{" "}
+                <Show
+                  when={info()?.previewUrl?.startsWith("//")}
+                  fallback={<>Make port {info()?.previewPort} of the server reachable (or set up Tailscale in Settings).</>}
+                >
+                  Add <code>{previewHost()}</code> as a second domain of this app, on the same port as{" "}
+                  <code>{appHost()}</code>, with its DNS pointing at the server.
+                </Show>
+              </div>
+            </Show>
             <Show when={info()} fallback={<Show when={!error()}><div class="empty small">Looking…</div></Show>}>
               {(i) => (
                 <>
@@ -126,12 +170,7 @@ export function PreviewPanel(props: { sessionId: string; visible: boolean }) {
                       Open
                     </button>
                   </form>
-                  <p class="small muted preview-hint">
-                    Previews come through port {i().previewPort} of the gateway.
-                    <Show when={new URL(connection().baseUrl || location.origin).protocol === "https:" && !i().previewUrl}>
-                      {" "}With Tailscale, serve it too: <code>tailscale serve --bg --https={i().previewPort} http://127.0.0.1:{i().previewPort}</code>
-                    </Show>
-                  </p>
+                  <p class="small muted preview-hint">Previews open at {previewHost() || `port ${i().previewPort}`}.</p>
                 </>
               )}
             </Show>
@@ -142,14 +181,14 @@ export function PreviewPanel(props: { sessionId: string; visible: boolean }) {
           <div class="preview-view">
             <div class="preview-bar">
               <button class="icon-btn" aria-label="All servers" onClick={() => setFrame(null)}>
-                ‹
+                <Icon name="chevron-left" size={20} />
               </button>
               <span class="preview-addr">:{f().port}</span>
               <button class="icon-btn" aria-label="Reload" onClick={reload}>
-                ⟳
+                <Icon name="refresh" size={17} />
               </button>
               <button class="icon-btn" aria-label="Open in a new tab" onClick={() => void openOutside()}>
-                ↗
+                <Icon name="external-link" size={17} />
               </button>
             </div>
             {/* A new key each load: the frame restarts rather than keeping a stale page. */}
@@ -158,7 +197,7 @@ export function PreviewPanel(props: { sessionId: string; visible: boolean }) {
                   class="preview-frame"
                   src={f().url}
                   title={`Preview of port ${f().port}`}
-                  allow="clipboard-write; fullscreen"
+                  allow="fullscreen"
                   // The previewed app is code the agent wrote: it may not navigate MobiVibe itself away.
                   sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
                 />}

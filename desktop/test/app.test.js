@@ -20,7 +20,7 @@ test("connects, runs a session and answers a permission", { timeout: 90000 }, as
   await win.waitFor({ selector: ".link.online", timeout: 10000 });
 
   // Start a session with the mock agent in the gateway's default folder.
-  await win.click("text=+ New");
+  await win.click(".home-actions .btn.primary");
   await win.waitFor({ selector: ".picker-item" });
   await win.select(".modal select", "mock");
   await win.click(".modal .btn.primary.wide");

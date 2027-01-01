@@ -92,7 +92,7 @@ export function loadConfig(): Config {
     host: process.env.MOBIVIBE_HOST ?? file.host ?? "127.0.0.1",
     port,
     previewPort: Number(process.env.MOBIVIBE_PREVIEW_PORT ?? file.previewPort ?? port + 1),
-    previewHost: (process.env.MOBIVIBE_PREVIEW_HOST ?? file.previewHost ?? "").toLowerCase() || null,
+    previewHost: (process.env.MOBIVIBE_PREVIEW_HOST ?? file.previewHost ?? "auto").toLowerCase() || null,
     previewUrl: process.env.MOBIVIBE_PREVIEW_URL ?? file.previewUrl ?? null,
     voice: file.voice === false ? null : { model: file.voice?.model ?? "en-ru-uk", lang: file.voice?.lang ?? "en" },
     token,

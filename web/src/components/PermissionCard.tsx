@@ -1,6 +1,7 @@
 import { createMemo, For, Show } from "solid-js";
 import type { Item } from "../lib/transcript.ts";
 import { answerPermission } from "../lib/store.ts";
+import { Icon } from "./Icon.tsx";
 
 type PermissionItem = Extract<Item, { kind: "permission" }>;
 
@@ -13,7 +14,7 @@ export function PermissionCard(props: { sessionId: string; item: PermissionItem 
   });
 
   return (
-    <Show when={!props.item.auto} fallback={<div class="auto-approved">✓ Auto-approved · {props.item.title}</div>}>
+    <Show when={!props.item.auto} fallback={<div class="auto-approved"><Icon name="check" size={14} /> Auto-approved · {props.item.title}</div>}>
     <div class={["perm", { waiting: props.item.answer === undefined }]}>
       <div class="perm-q">
         <span class="perm-label">Permission</span>
@@ -33,7 +34,7 @@ export function PermissionCard(props: { sessionId: string; item: PermissionItem 
           </For>
         </div>
       }>
-        {(text) => <div class="perm-answer">→ {text()}</div>}
+        {(text) => <div class="perm-answer"><Icon name="arrow-right" size={14} /> {text()}</div>}
       </Show>
     </div>
     </Show>

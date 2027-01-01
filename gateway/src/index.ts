@@ -1,6 +1,7 @@
 import { Checkpoints } from "./checkpoints.ts";
 import { loadConfig, setAgentEnv } from "./config.ts";
 import { Secrets } from "./secrets.ts";
+import { Tailscale } from "./tailscale.ts";
 import { History } from "./history.ts";
 import { Hub } from "./hub.ts";
 import { Preview } from "./preview.ts";
@@ -14,13 +15,15 @@ const hub = new Hub(config.harnesses, new History(config.configDir), new Checkpo
 const terminals = new Terminals();
 const secrets = new Secrets(config.configDir);
 setAgentEnv(() => secrets.env());
+const tailscale = new Tailscale(config.configDir, config.port, config.previewPort || null);
+void tailscale.init().catch((error) => console.error(`[tailscale] ${(error as Error).message}`));
 const push = new Push(config.configDir, config.pushSubject);
 const preview = config.previewPort ? new Preview(config.host, config.previewPort, config.port) : null;
 const voice = config.voice ? new Voice(config.configDir, config.voice) : null;
 hub.onAttention = ({ sessionId, kind, title, body }) => {
   void push.notify({ title, body, sessionId, tag: `${sessionId}:${kind}` });
 };
-const server = startServer(config, { hub, terminals, push, preview, voice, secrets });
+const server = startServer(config, { hub, terminals, push, preview, voice, secrets, tailscale });
 
 server.on("listening", () => {
   const base = `http://${config.host.includes(":") ? `[${config.host}]` : config.host}:${config.port}`;
@@ -50,6 +53,7 @@ function shutdown() {
   hub.shutdown();
   terminals.shutdown();
   voice?.shutdown();
+  tailscale.shutdown();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 3000).unref();
 }
