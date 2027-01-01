@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, accessSync, constants } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -16,9 +16,14 @@ export interface HarnessDef {
 export interface Config {
   host: string;
   port: number;
-  token: string;
-  tokenSource: "env" | "file" | "generated";
+  /** The access token itself, when the gateway knows it (not when only its hash was given). */
+  token: string | null;
+  /** SHA-256 of the token: what requests are checked against. */
+  tokenHash: Buffer;
+  tokenSource: "env" | "env-hash" | "file" | "file-hash" | "generated";
   configDir: string;
+  /** Where bulky data the agents work in goes (worktrees): outside the config folder, which agents may not touch. */
+  dataDir: string;
   /** Folder the new-session picker starts in. */
   defaultCwd: string;
   harnesses: HarnessDef[];
@@ -71,22 +76,40 @@ export function loadConfig(): Config {
     file = JSON.parse(readFileSync(configPath, "utf8")) as FileConfig;
   }
 
-  let token = process.env.MOBIVIBE_TOKEN ?? "";
+  // The token, or only its hash (MOBIVIBE_TOKEN_HASH, or a token file holding "sha256:<hex>"):
+  // with a hash, the plain token is nowhere on the machine, not in the environment or a file.
+  let token: string | null = process.env.MOBIVIBE_TOKEN ?? "";
+  let tokenHash: Buffer | null = null;
   let tokenSource: Config["tokenSource"] = "env";
-  if (!token) {
+  const envHash = process.env.MOBIVIBE_TOKEN_HASH;
+  if (envHash) {
+    tokenHash = parseTokenHash(envHash, "MOBIVIBE_TOKEN_HASH");
+    token = null;
+    tokenSource = "env-hash";
+  } else if (!token) {
     const tokenPath = join(configDir, "token");
     if (existsSync(tokenPath)) {
-      token = readFileSync(tokenPath, "utf8").trim();
-      tokenSource = "file";
+      const saved = readFileSync(tokenPath, "utf8").trim();
+      if (saved.startsWith("sha256:")) {
+        tokenHash = parseTokenHash(saved, tokenPath);
+        token = null;
+        tokenSource = "file-hash";
+      } else {
+        token = saved;
+        tokenSource = "file";
+      }
     } else {
       token = randomBytes(24).toString("hex");
       writeFileSync(tokenPath, token + "\n", { mode: 0o600 });
       tokenSource = "generated";
     }
   }
-  if (!/^[A-Za-z0-9._~-]{16,}$/.test(token)) {
+  if (token !== null && !/^[A-Za-z0-9._~-]{16,}$/.test(token)) {
     throw new Error("MOBIVIBE_TOKEN must be at least 16 characters of A-Z a-z 0-9 . _ ~ -");
   }
+  tokenHash ??= hashToken(token!);
+  // Nothing the gateway starts should see it (childEnv drops MOBIVIBE_* as well).
+  delete process.env.MOBIVIBE_TOKEN;
 
   const port = Number(process.env.MOBIVIBE_PORT ?? file.port ?? 8787);
   return {
@@ -97,7 +120,10 @@ export function loadConfig(): Config {
     previewUrl: process.env.MOBIVIBE_PREVIEW_URL ?? file.previewUrl ?? null,
     voice: file.voice === false ? null : { model: file.voice?.model ?? "en-ru-uk", lang: file.voice?.lang ?? "en" },
     token,
+    tokenHash,
     tokenSource,
+    dataDir:
+      process.env.MOBIVIBE_DATA_DIR ?? join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "mobivibe"),
     configDir,
     defaultCwd: file.defaultCwd ?? homedir(),
     pushSubject: process.env.MOBIVIBE_PUSH_SUBJECT ?? file.pushSubject ?? "mailto:mobivibe@example.com",
@@ -116,6 +142,17 @@ export function loadConfig(): Config {
  * The environment for processes the gateway starts (agents, shells): its own, minus MobiVibe's
  * settings. An agent that could read the token could answer its own permission requests.
  */
+/** SHA-256 of a token, as the gateway compares them. */
+export function hashToken(token: string): Buffer {
+  return createHash("sha256").update(token).digest();
+}
+
+function parseTokenHash(value: string, where: string): Buffer {
+  const m = /^sha256:([0-9a-f]{64})$/i.exec(value.trim());
+  if (!m) throw new Error(`${where} must be sha256:<64 hex digits> (make one with: node gateway/src/hash-token.ts)`);
+  return Buffer.from(m[1]!, "hex");
+}
+
 export function childEnv(extra: Record<string, string> = {}): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {

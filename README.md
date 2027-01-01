@@ -164,17 +164,22 @@ terminal uses it:
 **Approvals** (in a session's ⚙ menu, or when starting one): *Ask me every time*, *Allow
 reading and editing files in this folder*, or *Allow everything*. The middle one approves
 reads, searches, edits and moves only when every file involved is inside the session folder,
-symlinks followed. It still asks for commands, deletes, web fetches, and files that run code
-later or hold credentials (`.git/`, `.envrc`, `.husky/`, shell startup files, `.ssh/`, ...).
-Auto-approved requests still show in the transcript.
+symlinks followed, counting every path in the tool's input as well as the ones it reports. It
+still asks for commands, deletes, web fetches, and files that run code later or hold credentials:
+`.git/`, `.envrc`, shell startup files, `.ssh/`, `.env*`, keys, `package.json`, `*.config.js`
+and other build and CI files, and the agents' own settings (`.claude/`, `.opencode/`,
+`opencode.json`, `.mcp.json`, ...). In a session whose folder is your home folder or `/`, it asks
+for everything. It only ever answers "allow once", never "always allow", so the harness doesn't
+remember a permission MobiVibe can't see. Auto-approved requests still show in the transcript.
 
-Approvals are a guardrail, not a sandbox: agents run as your user. For real isolation, run
-the agents in a VM or container (see below).
+Approvals are a guardrail, not a sandbox, the same as in other coding agents: agents run as your
+user, so an agent you let run commands can do anything you can. For real isolation, run the
+agents in a VM or container (see below).
 
 ### Branches, reviews and pull requests
 
 In a git repository, a session works **on its own branch** by default: the gateway makes a git
-worktree for it under `~/.config/mobivibe/worktrees/`, on a branch named `mobivibe/<id>`, starting
+worktree for it under `~/.local/share/mobivibe/worktrees/`, on a branch named `mobivibe/<id>`, starting
 from whatever branch your project folder has checked out. Your folder isn't touched and several
 sessions can work on one repository at once. **Bring my uncommitted changes** (in New session)
 copies your uncommitted work into the worktree. Files git ignores (`node_modules`, `.env`, build
@@ -223,7 +228,9 @@ app opens it in its own window, the Android app in your browser.
 **Share** (on a server, or on the open preview) makes a link for someone without MobiVibe: it
 shows that one port, and nothing else, for an hour, a day or a week, and survives gateway
 restarts. Active links are listed in the Preview tab, where *Turn off* cuts them off at once,
-open connections included. The dev server itself is what they see, so share with people you
+open connections included. A link shows only the program it was made for: if that server stops
+and something else takes the port, the link says the app isn't running. Deleting the session
+whose folder the server runs in turns its links off. The dev server itself is what they see, so share with people you
 trust: a dev server may also serve your project's source files. The link only works where the
 preview address is reachable: on a domain, anyone; on Tailscale, people in your tailnet.
 
@@ -238,7 +245,10 @@ and fix what it built. `browser_record` saves an MP4 of the run, paced to be wat
 
 The agent gets a small copy of each screenshot (at most 1024 px, a JPEG: about 600–900 tokens);
 the saved files keep full size. By default agents only use the tools when you ask (Settings →
-Agents → Screenshots and videos).
+Agents → Screenshots and videos), captures older than 30 days are deleted (the same place sets
+how long they're kept, or forever), and the browser only opens pages on this machine (your dev
+servers); other websites can be allowed there. Local files (`file://`) and cloud metadata
+addresses are never opened.
 
 Each capture shows up in the chat as a card: the screenshot or video, *Passed* or *Failed*, the
 failing step, and the steps and console errors. Captures are kept in
@@ -290,8 +300,10 @@ based), add it like any other app:
    Settings → Tailscale.
 5. **Environment** (optional, as secrets): `ANTHROPIC_API_KEY` or other provider keys,
    `GH_TOKEN`, `MOBIVIBE_GIT_NAME` and `MOBIVIBE_GIT_EMAIL` for the agents' commits.
-6. **Deploy.** The log shows `open https://<your domain>/#token=...` and the SSH public key
-   to add to your git host. Open the link on your phone.
+6. **Deploy.** The first start's log shows `open https://<your domain>/#token=...` and the SSH
+   public key to add to your git host. Open the link on your phone. The link is shown only that
+   once (logs are kept where others may read them); the token stays in
+   `~/.config/mobivibe/token` in the volume.
 
 Agents without an API key: sign in from MobiVibe's Terminal tab (`omp`, then `/login`).
 Agents run as `mobivibe` with passwordless sudo inside the container or VM; clone projects
@@ -304,7 +316,7 @@ stays.
 docker build -t mobivibe .
 docker run -d --name mobivibe -p 8787:8787 -p 8788:8788 -v mobivibe-home:/home/mobivibe \
   -e ANTHROPIC_API_KEY=... mobivibe
-docker logs mobivibe      # the link with the token
+docker logs mobivibe      # the link with the token (first start only)
 ```
 
 Then put HTTPS in front of it, e.g. `tailscale serve --bg 8787` and
@@ -326,8 +338,15 @@ simpler.
 
 ## Configure
 
-Environment variables: `MOBIVIBE_HOST`, `MOBIVIBE_PORT`, `MOBIVIBE_TOKEN`, `MOBIVIBE_CONFIG_DIR`,
-`MOBIVIBE_PREVIEW_PORT`, `MOBIVIBE_PREVIEW_URL`.
+Environment variables: `MOBIVIBE_HOST`, `MOBIVIBE_PORT`, `MOBIVIBE_TOKEN`, `MOBIVIBE_TOKEN_HASH`,
+`MOBIVIBE_CONFIG_DIR`, `MOBIVIBE_DATA_DIR` (worktrees), `MOBIVIBE_PREVIEW_PORT`, `MOBIVIBE_PREVIEW_URL`.
+
+**Keeping the token off the machine.** Instead of the token, give the gateway only its SHA-256
+hash: `MOBIVIBE_TOKEN_HASH=sha256:<hex>`, or a `~/.config/mobivibe/token` file holding that same
+line. Then the plain token is in no file or environment on the server, where an agent could read
+it; you sign in with the token you keep. `node gateway/src/hash-token.ts` makes a new token and
+its hash (or `node gateway/src/hash-token.ts <token>` hashes one you have). Use a long random
+token: the hash is quick to check, so it's only as strong as the token.
 
 `~/.config/mobivibe/config.json` (all optional):
 

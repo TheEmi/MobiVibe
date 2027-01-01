@@ -72,14 +72,17 @@ export class Checkpoints {
    * Put the folder's files back as they were at checkpoint `to`. Snapshots the current state
    * first and returns it, so the rewind itself can be undone.
    */
-  async restore(cwd: string, to: string): Promise<{ from: string; files: ChangedFile[] }> {
+  async restore(cwd: string, to: string, only?: ReadonlySet<string>): Promise<{ from: string; files: ChangedFile[]; skipped: string[] }> {
     checkHash(to);
     const from = await this.snapshot(cwd);
-    const files = await this.changes(cwd, to, from);
+    const all = await this.changes(cwd, to, from);
+    // Only these files (when other sessions changed the folder too): the rest stay as they are.
+    const files = only ? all.filter((f) => only.has(f.path)) : all;
+    const skipped = only ? all.filter((f) => !only.has(f.path)).map((f) => f.path) : [];
     await this.queue(cwd, async (git) => {
       // Files added since `to` go away; changed and deleted ones come back.
       for (const file of files.filter((f) => f.status === "A")) {
-        const full = resolveInside(cwd, file.path);
+        const full = resolveInside(cwd, file.path, { follow: false });
         await rm(full, { force: true });
         await removeEmptyParents(dirname(full), cwd);
       }
@@ -88,12 +91,26 @@ export class Checkpoints {
         await git(["checkout", to, "--pathspec-from-file=-", "--pathspec-file-nul"], { input: back.join("\0") });
       }
     });
-    return { from, files };
+    return { from, files, skipped };
+  }
+
+  /** Delete a folder's snapshots (no session uses the folder any more). */
+  forget(cwd: string): Promise<void> {
+    const gitDir = this.gitDir(cwd);
+    if (!existsSync(gitDir)) return Promise.resolve();
+    const previous = this.queues.get(gitDir) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(() => rm(gitDir, { recursive: true, force: true }));
+    this.queues.set(gitDir, next);
+    return next;
+  }
+
+  private gitDir(cwd: string): string {
+    return join(this.dir, createHash("sha256").update(cwd).digest("hex").slice(0, 24));
   }
 
   /** Run `task` with a git bound to this folder's shadow repository, after earlier tasks on it. */
   private queue<T>(cwd: string, task: (git: Git) => Promise<T>): Promise<T> {
-    const gitDir = join(this.dir, createHash("sha256").update(cwd).digest("hex").slice(0, 24));
+    const gitDir = this.gitDir(cwd);
     const git: Git = (args, options) => run(["--git-dir", gitDir, "--work-tree", cwd, ...args], cwd, options);
     const previous = this.queues.get(gitDir) ?? Promise.resolve();
     const next = previous.catch(() => {}).then(async () => {

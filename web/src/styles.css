@@ -637,3 +637,4 @@ label.check { display: flex; align-items: center; gap: 8px; cursor: pointer; mar
 .review-card .findings code { font-size: 0.9em; }
 .session-meta .icon { display: inline-block; vertical-align: -1px; }
 .finish-option input[type="radio"], label.check input[type="checkbox"], .setting input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; flex: none; padding: 0; margin: 2px 0 0; accent-color: var(--accent); }
+.turn-note { padding: 6px 12px; border-top: 1px solid var(--line); }

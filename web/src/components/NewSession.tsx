@@ -77,7 +77,7 @@ export function NewSession(props: { onClose: () => void }) {
     setBusy(true);
     try {
       localStorage.setItem("mobivibe.approvals", approvals());
-      const inRepo = !!listing()?.repo;
+      const inRepo = !!listing()?.repo && !listing()?.repo?.empty;
       const session = await api.createSession(connection(), {
         harnessId: harnessId(),
         cwd,
@@ -192,7 +192,13 @@ export function NewSession(props: { onClose: () => void }) {
           </div>
         </div>
 
-        <Show when={listing()?.repo}>
+        <Show when={listing()?.repo?.empty}>
+          <p class="small muted">
+            This repository has no commits yet, so the agent works right in this folder. Sessions get their own branch once
+            there's a first commit.
+          </p>
+        </Show>
+        <Show when={listing()?.repo && !listing()!.repo!.empty ? listing()!.repo : null}>
           {(repo) => (
             <div class="field">
               <span>Where the agent works</span>

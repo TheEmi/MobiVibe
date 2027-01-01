@@ -8,6 +8,7 @@ import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { hostname, networkInterfaces } from "node:os";
 import { createInterface } from "node:readline";
 import puppeteer, { type Browser, type Page } from "puppeteer-core";
 
@@ -19,6 +20,8 @@ const DIR = arg("dir");
 const CHROMIUM = arg("chromium") ?? process.env.MOBIVIBE_CHROMIUM ?? "chromium";
 /** ask = only when the user asks for one; auto = when the agent thinks it helps (Settings → Agents). */
 const MODE = arg("mode") === "auto" ? "auto" : "ask";
+/** local = only pages on this machine (dev servers); any = any website too (Settings → Agents). */
+const SITES = arg("sites") === "any" ? "any" : "local";
 const WHEN =
   MODE === "ask"
     ? "Only use this when the user asks for a screenshot, a video or a browser test of the app. Don't use it on your own to check your work. "
@@ -67,7 +70,12 @@ const STEPS_SCHEMA = {
 };
 
 const COMMON = {
-  url: { type: "string", description: "Page to open, e.g. http://localhost:5173 (the dev server on this machine)" },
+  url: {
+    type: "string",
+    description:
+      "Page to open, e.g. http://localhost:5173 (the dev server on this machine)" +
+      (SITES === "local" ? ". Only pages on this machine can be opened." : ""),
+  },
   steps: STEPS_SCHEMA,
   title: { type: "string", description: "What this shows, e.g. 'Login form with a wrong password' (shown to the user)" },
   device: { type: "string", enum: ["desktop", "phone"], description: "Window size: desktop 1280×800 (default) or phone 390×844" },
@@ -145,18 +153,87 @@ let browser: Browser | null = null;
 
 async function getBrowser(): Promise<Browser> {
   if (browser?.connected) return browser;
-  browser = await puppeteer.launch({
-    executablePath: CHROMIUM,
-    headless: true,
-    args: ["--no-sandbox", "--disable-dev-shm-usage", "--hide-scrollbars", "--mute-audio"],
-  });
+  const args = ["--disable-dev-shm-usage", "--hide-scrollbars", "--mute-audio"];
+  try {
+    browser = await puppeteer.launch({ executablePath: CHROMIUM, headless: true, args });
+  } catch {
+    // Chromium's sandbox needs user namespaces (or not running as root): without them, run unsandboxed.
+    browser = await puppeteer.launch({ executablePath: CHROMIUM, headless: true, args: ["--no-sandbox", ...args] });
+  }
   return browser;
+}
+
+// ---- which pages may be opened ---------------------------------------------
+
+/** This machine's own addresses: dev servers print their network address too. */
+function ownAddresses(): Set<string> {
+  const out = new Set(["localhost", "0.0.0.0", "::1", "::", hostname().toLowerCase()]);
+  for (const list of Object.values(networkInterfaces())) for (const i of list ?? []) out.add(i.address.toLowerCase());
+  return out;
+}
+const OWN = ownAddresses();
+
+/** Cloud metadata services and other link-local addresses: never, whatever the setting. */
+function forbiddenHost(host: string): boolean {
+  return (
+    /^169\.254\./.test(host) ||
+    /^fe80:/i.test(host) ||
+    /^fd00:ec2::/i.test(host) ||
+    host === "metadata.google.internal" ||
+    host === "metadata"
+  );
+}
+
+function localHost(host: string): boolean {
+  return OWN.has(host) || host.endsWith(".localhost") || /^127\./.test(host);
+}
+
+/** Why a page may not be opened, or null when it may. */
+function refuse(url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return `not a URL: ${url}`;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return `only http:// and https:// pages can be opened, not ${parsed.protocol}`;
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (forbiddenHost(host)) return `${host} can't be opened`;
+  if (SITES === "local" && !localHost(host)) {
+    return `only pages on this machine can be opened (${host} isn't); the user can allow other sites in MobiVibe's settings`;
+  }
+  return null;
+}
+
+/** Enforce the rules on everything the page loads and every navigation it makes (links, redirects). */
+async function guard(page: Page, blocked: string[]): Promise<void> {
+  await page.setRequestInterception(true);
+  page.on("request", (req) => {
+    const url = req.url();
+    if (/^(data|blob):/.test(url)) return void req.continue();
+    let why: string | null;
+    if (req.isNavigationRequest()) why = refuse(url);
+    else {
+      // What a page loads (scripts, fonts, APIs) may come from anywhere, except local files and metadata services.
+      try {
+        const u = new URL(url);
+        why = !/^(https?|wss?):$/.test(u.protocol) ? `${u.protocol} isn't allowed` : forbiddenHost(u.hostname.replace(/^\[|\]$/g, "")) ? "blocked" : null;
+      } catch {
+        why = "not a URL";
+      }
+    }
+    if (why) {
+      blocked.push(`${why}: ${url.slice(0, 200)}`);
+      void req.abort("blockedbyclient");
+    } else void req.continue();
+  });
 }
 
 async function callTool(name: string, args: Record<string, unknown>) {
   if (name !== "browser_screenshot" && name !== "browser_record") throw new Error(`Unknown tool ${name}`);
   const url = String(args.url ?? "");
-  if (!/^https?:\/\//.test(url)) throw new Error("url must start with http:// or https://");
+  const no = refuse(url);
+  if (no) throw new Error(no);
   const steps = Array.isArray(args.steps) ? (args.steps as Step[]) : [];
   const phone = args.device === "phone";
   const record = name === "browser_record";
@@ -177,6 +254,8 @@ async function callTool(name: string, args: Record<string, unknown>) {
   const shots: Shot[] = [];
 
   const page = await (await getBrowser()).newPage();
+  // Blocked loads are reported with the page's errors, so the agent sees why.
+  await guard(page, meta.consoleErrors);
   try {
     await page.setViewport(
       phone ? { width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true } : { width: 1280, height: 800 },
@@ -314,6 +393,8 @@ function shrink(png: Uint8Array): Promise<{ small: string; mime: string }> {
 
 async function runStep(page: Page, step: Step, shots: Shot[]): Promise<string | void> {
   if ("goto" in step) {
+    const no = refuse(String(step.goto));
+    if (no) throw new Error(no);
     await page.goto(step.goto, { waitUntil: "networkidle2", timeout: 30_000 });
   } else if ("click" in step) {
     const el = await page.waitForSelector(target(step.click), { visible: true, timeout: 5000 });

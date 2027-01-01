@@ -16,7 +16,7 @@ import type {
   SessionWorkspace,
 } from "../../shared/protocol.ts";
 import { commandExists } from "./config.ts";
-import { git } from "./workspace.ts";
+import { git, resolveInside } from "./workspace.ts";
 
 const DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"];
 /** Most files a review shows, and most diff text per file. */
@@ -217,7 +217,7 @@ export async function revertFile(root: string, ws: SessionWorkspace | null, path
     await must(root, ["checkout", ref, "--", path]);
   } else {
     await git(root, ["rm", "-q", "--cached", "--ignore-unmatch", "--", path]);
-    rmSync(join(root, path), { force: true });
+    rmSync(resolveInside(root, path, { follow: false }), { force: true });
   }
 }
 
@@ -228,7 +228,7 @@ export async function revertHunk(root: string, ws: SessionWorkspace | null, path
   const tracked = (await git(root, ["ls-files", "--error-unmatch", "--", path])).code === 0;
   if (!tracked) {
     // A new file is one hunk: undoing it removes the file.
-    rmSync(join(root, path), { force: true });
+    rmSync(resolveInside(root, path, { follow: false }), { force: true });
     return;
   }
   const diff = (await must(root, ["diff", ...DIFF_FLAGS, ref, "--", path])).split("\n");

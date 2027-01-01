@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   methods,
@@ -14,6 +15,7 @@ import {
 } from "@agentclientprotocol/sdk";
 import type { Checkpoints } from "./checkpoints.ts";
 import type { Captures } from "./captures.ts";
+import { git } from "./workspace.ts";
 import {
   createWorktree,
   finish,
@@ -57,9 +59,28 @@ const EDIT_KINDS: ReadonlySet<ToolKind> = new Set<ToolKind>(["read", "search", "
  * later (git hooks, direnv, shell startup files) or touches credentials.
  */
 const SENSITIVE_PARTS = new Set([
-  ".git", ".husky", ".envrc", ".ssh", ".gnupg", ".aws", ".config", ".docker", ".kube",
+  // run code later, or hold credentials
+  ".git", ".husky", ".envrc", ".ssh", ".gnupg", ".aws", ".config", ".docker", ".kube", ".local",
   ".bashrc", ".bash_profile", ".profile", ".zshrc", ".zprofile", ".npmrc", ".netrc", ".pypirc",
+  ".gitconfig", ".git-credentials", ".gitattributes", ".gitmodules", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs",
+  // agents' own settings: an agent could give itself permissions, MCP servers or hooks
+  ".claude", ".opencode", ".omp", ".codex", ".gemini", ".cursor", ".mcp.json", "opencode.json", "opencode.jsonc",
+  // run by tools as code: build scripts, tasks, CI, hooks
+  "package.json", "Makefile", "makefile", "GNUmakefile", "justfile", "Justfile", "Taskfile.yml", "Rakefile",
+  ".vscode", ".idea", ".github", ".gitlab-ci.yml", ".pre-commit-config.yaml", ".devcontainer",
+  "Dockerfile", "docker-compose.yml", "compose.yaml", "setup.py", "conftest.py", "build.gradle", "build.gradle.kts",
 ]);
+
+/** File names that always need asking: secrets (even to read), and config files dev servers run as code. */
+function sensitiveName(name: string): boolean {
+  return (
+    /^\.env(\..*)?$/.test(name) || // .env, .env.local, ...
+    /\.(pem|key|p12|pfx)$/.test(name) ||
+    /^(id_rsa|id_ed25519|id_ecdsa)/.test(name) ||
+    /\.config\.(m|c)?(js|ts)x?$/.test(name) || // vite.config.ts, next.config.mjs, tailwind.config.js, ...
+    /^\.(eslintrc|prettierrc|babelrc|swcrc)(\.(m|c)?js)?$/.test(name)
+  );
+}
 
 export const APPROVAL_POLICIES: readonly ApprovalPolicy[] = ["ask", "edits", "all"];
 
@@ -78,12 +99,14 @@ export interface Attention {
 
 interface PendingPermission {
   resolve(response: RequestPermissionResponse): void;
+  /** The option ids the agent offered: an answer must be one of them. */
+  options: string[];
 }
 
 class Session {
   readonly sessionId: string;
   readonly harnessId: string;
-  readonly cwd: string;
+  cwd: string;
   readonly createdAt: string;
   title: string | null = null;
   updatedAt: string | null = null;
@@ -106,6 +129,11 @@ class Session {
   readonly toolKinds = new Map<string, ToolKind>();
   /** Files each tool call touches, from its updates. */
   readonly toolLocations = new Map<string, string[]>();
+  /** Each tool call's raw input, as the agent reported it: it may name paths the locations leave out. */
+  readonly toolInputs = new Map<string, unknown>();
+  /** The running turn: when it started, and the files its tool calls named. */
+  turnStart = 0;
+  readonly turnPaths = new Set<string>();
   /** Told to the agent with the next prompt (e.g. that files were rewound). */
   note: string | null = null;
   readonly pending = new Map<string, PendingPermission>();
@@ -242,6 +270,24 @@ class Session {
   }
 
   /** Whether any prompt was sent yet. */
+  /** This session's checkpoint and rewind events since `at`. */
+  turnsSince(at: number): Extract<GatewayEvent, { kind: "checkpoint" | "rewind" }>[] {
+    this.load();
+    return this.events
+      .map((e) => e.event)
+      .filter((e): e is Extract<GatewayEvent, { kind: "checkpoint" | "rewind" }> => (e.kind === "checkpoint" || e.kind === "rewind") && (e.kind === "checkpoint" ? (e.started ?? e.at) : e.at) >= at);
+  }
+
+  /** The checkpoint or rewind event that snapshot `id` came from (its "before", or a rewind's "from"). */
+  eventFor(id: string): Extract<GatewayEvent, { kind: "checkpoint" | "rewind" }> | null {
+    this.load();
+    for (const { event } of this.events) {
+      if (event.kind === "checkpoint" && event.before === id) return event;
+      if (event.kind === "rewind" && event.from === id) return event;
+    }
+    return null;
+  }
+
   hasPrompts(): boolean {
     return this.events.some((e) => e.event.kind === "prompt");
   }
@@ -300,12 +346,15 @@ export class Hub implements HarnessEvents {
   private readonly checkpoints: Checkpoints;
   /** Set once: the agents' browser tools and what they capture. */
   captures: Captures | null = null;
+  /** A session was closed or deleted: its terminal, and (deleted) shares of its servers, go too. */
+  onGone: (gone: { sessionId: string; cwd: string; deleted: boolean }) => void = () => {};
   /** Where the worktrees of sessions with their own branch go. */
   worktreesDir = "";
   /** The app settings: defaults for new sessions. */
   defaults: () => { sessionMode: SessionMode; autoReview: boolean } = () => ({ sessionMode: "inplace", autoReview: false });
   /** When agents may use the browser tools (from the settings). */
   browserTools: () => "ask" | "auto" | "off" = () => "ask";
+  browserSites: () => "local" | "any" = () => "local";
 
   /** Folders no tool call is ever auto-approved in (the gateway's own config). */
   private readonly protectedDirs: string[];
@@ -412,7 +461,8 @@ export class Hub implements HarnessEvents {
     let made = false;
     if (!workspace && (options.mode ?? this.defaults().sessionMode) === "worktree" && !options.reviewOf) {
       const repo = await repoRoot(cwd);
-      if (repo) {
+      // A repository without commits has nothing to branch from: the session works in the folder.
+      if (repo && (await git(repo, ["rev-parse", "--verify", "-q", "HEAD"])).code === 0) {
         const created = await createWorktree(this.worktreesDir, cwd, repo, options.includeChanges === true);
         workspace = created.workspace;
         runCwd = created.cwd;
@@ -469,6 +519,7 @@ export class Hub implements HarnessEvents {
     if (typeof sessionId !== "string" || !sessionId || sessionId.length > 256) throw new Error("Not a session id");
     if (typeof cwd !== "string" || !cwd.startsWith("/")) throw new Error("cwd must be an absolute path");
     const existing = this.sessions.get(sessionId);
+    if (existing && existing.harnessId !== harnessId) throw new Error(`That session belongs to ${existing.harnessId}, not ${harnessId}.`);
     if (existing?.live) return existing.summary();
     const harness = this.harness(harnessId);
     if (!(await harness.agent()).init.agentCapabilities?.loadSession) {
@@ -570,6 +621,7 @@ export class Hub implements HarnessEvents {
     for (const requestId of [...session.pending.keys()]) this.resolvePermission(sessionId, requestId, null);
     session.live = false;
     session.save(true);
+    this.onGone({ sessionId, cwd: session.cwd, deleted: false });
     this.broadcastSessions();
     return { deleted: false };
   }
@@ -582,6 +634,11 @@ export class Hub implements HarnessEvents {
     this.sessions.delete(sessionId);
     this.history.delete(sessionId);
     this.captures?.remove(session.captures);
+    // Its folder's snapshots go with the last session that used the folder.
+    if (![...this.sessions.values()].some((s) => s.cwd === session.cwd)) {
+      void this.checkpoints.forget(session.cwd).catch((error) => console.error(`checkpoints of ${session.cwd}: ${errorMessage(error)}`));
+    }
+    this.onGone({ sessionId, cwd: session.cwd, deleted: true });
     // Its worktree goes, its work stays on its branch (committed); an empty branch goes too.
     // Unless another session carries on in the same worktree.
     const ws = session.workspace;
@@ -592,6 +649,26 @@ export class Hub implements HarnessEvents {
   }
 
   // ---- versions: finishing, pull requests, reviews ---------------------------
+
+  /** Move worktrees of unfinished sessions from `oldRoot` to the worktrees folder (git worktree move). */
+  async moveWorktrees(oldRoot: string): Promise<void> {
+    if (!existsSync(oldRoot)) return;
+    for (const session of this.sessions.values()) {
+      const ws = session.workspace;
+      if (!ws || ws.finished || !ws.dir.startsWith(oldRoot + sep) || !existsSync(ws.dir)) continue;
+      const dir = join(this.worktreesDir, relative(oldRoot, ws.dir));
+      mkdirSync(dirname(dir), { recursive: true });
+      const moved = await git(ws.repo, ["worktree", "move", ws.dir, dir]);
+      if (moved.code !== 0) {
+        console.error(`couldn't move worktree ${ws.dir}: ${moved.stderr.trim()}`);
+        continue;
+      }
+      session.cwd = join(dir, relative(ws.dir, session.cwd));
+      session.workspace = { ...ws, dir };
+      session.save(true);
+    }
+    this.broadcastSessions();
+  }
 
   /** The folder git commands for this session run in: its worktree, or its repository. */
   async gitRoot(sessionId: string): Promise<{ root: string; workspace: SessionWorkspace | null }> {
@@ -622,6 +699,7 @@ export class Hub implements HarnessEvents {
       session.live = false;
     }
     session.save(true);
+    this.onGone({ sessionId, cwd: session.cwd, deleted: false });
     this.broadcastSessions();
     return session.summary();
   }
@@ -716,6 +794,8 @@ export class Hub implements HarnessEvents {
     if (!session.title && !session.hasPrompts()) session.title = titleFrom(text);
     session.push({ kind: "prompt", text, attachments: attachments.map((a) => a.name), at: Date.now() });
     this.broadcastSessions();
+    session.turnStart = Date.now();
+    session.turnPaths.clear();
     const before = await this.snapshot(session);
     session.note = null;
     try {
@@ -759,7 +839,21 @@ export class Hub implements HarnessEvents {
     try {
       const files = await this.checkpoints.changes(session.cwd, before, after);
       if (files.length) {
-        session.push({ kind: "checkpoint", before, after, files, at: Date.now() });
+        const root = realish(session.cwd);
+        const touched = [...session.turnPaths]
+          .map((p) => relative(root, realish(resolve(session.cwd, p))))
+          .filter((p) => p && !p.startsWith("..") && !isAbsolute(p));
+        const shared = this.othersIn(session, session.turnStart);
+        session.push({
+          kind: "checkpoint",
+          before,
+          after,
+          files,
+          at: Date.now(),
+          started: session.turnStart,
+          touched,
+          ...(shared.length ? { shared } : {}),
+        });
         // Auto review: after every turn that changed files, unless one is running.
         if (session.autoReview && !session.reviewOf && !session.reviewing) {
           void this.startReview(session.sessionId).catch((error) => console.error(`auto review: ${errorMessage(error)}`));
@@ -770,12 +864,45 @@ export class Hub implements HarnessEvents {
     }
   }
 
+  /** Titles of other sessions sharing this session's folder that changed files since `at` (or are working now). */
+  private othersIn(session: Session, at: number): string[] {
+    const mine = realish(session.cwd);
+    const overlaps = (other: string) => other === mine || other.startsWith(mine + sep) || mine.startsWith(other + sep);
+    const names: string[] = [];
+    for (const other of this.sessions.values()) {
+      if (other === session || other.reviewOf || !overlaps(realish(other.cwd))) continue;
+      // A turn of theirs that ended after `at` overlaps, wherever it started.
+      if (other.running || other.turnsSince(0).some((e) => e.kind === "checkpoint" && e.at >= at)) {
+        names.push(other.title || shortPath(other.place));
+      }
+    }
+    return names;
+  }
+
   /** Put the session folder back as it was at checkpoint `to`. */
   async rewind(sessionId: string, to: string): Promise<void> {
     const session = this.session(sessionId);
     if (session.running) throw new Error("Wait for the agent to finish, or stop it, before rewinding.");
-    const { from, files } = await this.checkpoints.restore(session.cwd, to);
-    session.push({ kind: "rewind", to, from, files, at: Date.now() });
+    // Other sessions that changed this folder since then: only put back files this session's
+    // own turns named, and leave the rest (theirs, maybe) alone.
+    const origin = session.eventFor(to);
+    const since = origin ? (origin.kind === "checkpoint" ? (origin.started ?? origin.at) : origin.at) : 0;
+    let only: Set<string> | undefined;
+    if (origin && this.othersIn(session, since).length) {
+      only = new Set(
+        origin.kind === "rewind"
+          ? origin.files.map((f) => f.path)
+          : session.turnsSince(since).flatMap((e) => (e.kind === "checkpoint" ? (e.touched ?? []) : e.files.map((f) => f.path))),
+      );
+      if (!only.size) {
+        throw new Error(
+          "Another session changed files in this folder since then, and this turn's tools didn't say which files they " +
+            "changed, so MobiVibe can't tell its changes from the other session's. Undo them in the Git tab instead.",
+        );
+      }
+    }
+    const { from, files, skipped } = await this.checkpoints.restore(session.cwd, to, only);
+    session.push({ kind: "rewind", to, from, files, at: Date.now(), ...(skipped.length ? { skipped } : {}) });
     if (files.length) {
       const list = files.slice(0, 20).map((f) => f.path).join(", ") + (files.length > 20 ? `, and ${files.length - 20} more` : "");
       session.note =
@@ -841,6 +968,7 @@ export class Hub implements HarnessEvents {
     const session = this.session(sessionId);
     const pending = session.pending.get(requestId);
     if (!pending) return; // already answered, possibly from another device
+    if (optionId !== null && !pending.options.includes(optionId)) throw new Error("Not one of the options offered");
     session.pending.delete(requestId);
     pending.resolve({
       outcome: optionId === null ? { outcome: "cancelled" } : { outcome: "selected", optionId },
@@ -882,16 +1010,19 @@ export class Hub implements HarnessEvents {
 
   // ---- HarnessEvents ---------------------------------------------------------
 
-  onUpdate(_harnessId: string, { sessionId, update }: SessionNotification): void {
+  onUpdate(harnessId: string, { sessionId, update }: SessionNotification): void {
     const session = this.sessions.get(sessionId);
     if (!session) return; // e.g. a subagent's child session we never opened
+    if (session.harnessId !== harnessId) return; // another harness's session with the same id
     if (session.replaying) return; // reopening: our log already has this
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
       if (update.kind) session.toolKinds.set(update.toolCallId, update.kind);
+      if (update.rawInput !== undefined) session.toolInputs.set(update.toolCallId, update.rawInput);
       const paths = [
         ...(update.locations ?? []).map((l) => l.path),
         ...(update.content ?? []).flatMap((c) => (c.type === "diff" ? [c.path] : [])),
       ];
+      if (session.running) for (const p of paths) session.turnPaths.add(p);
       if (paths.length) session.toolLocations.set(update.toolCallId, [...new Set([...(session.toolLocations.get(update.toolCallId) ?? []), ...paths])]);
     }
     // While our own prompt runs, the gateway already logged it as a "prompt"
@@ -914,12 +1045,12 @@ export class Hub implements HarnessEvents {
   }
 
   onPermission(
-    _harnessId: string,
+    harnessId: string,
     request: RequestPermissionRequest,
     signal: AbortSignal,
   ): Promise<RequestPermissionResponse> {
     const session = this.sessions.get(request.sessionId);
-    if (!session) return Promise.resolve({ outcome: { outcome: "cancelled" } });
+    if (!session || session.harnessId !== harnessId) return Promise.resolve({ outcome: { outcome: "cancelled" } });
     const requestId = randomUUID();
 
     // The session's approval policy may answer by itself. Allow once, so the harness's own
@@ -929,9 +1060,9 @@ export class Hub implements HarnessEvents {
       const reject = request.options.find((o) => o.kind === "reject_once") ?? request.options.find((o) => o.kind === "reject_always");
       return Promise.resolve(reject ? { outcome: { outcome: "selected", optionId: reject.optionId } } : { outcome: { outcome: "cancelled" } });
     }
-    const allow = this.autoApproves(session, request)
-      ? (request.options.find((o) => o.kind === "allow_once") ?? request.options.find((o) => o.kind === "allow_always"))
-      : undefined;
+    // Only ever "allow once": "always" would make the harness remember it, for this session and
+    // possibly others it runs, without MobiVibe seeing it. Without a once option, ask.
+    const allow = this.autoApproves(session, request) ? request.options.find((o) => o.kind === "allow_once") : undefined;
     if (allow) {
       session.push({ kind: "permission", requestId, toolCall: request.toolCall, options: request.options });
       session.push({ kind: "permission_resolved", requestId, optionId: allow.optionId, auto: true });
@@ -939,7 +1070,7 @@ export class Hub implements HarnessEvents {
     }
 
     return new Promise((resolve) => {
-      session.pending.set(requestId, { resolve });
+      session.pending.set(requestId, { resolve, options: request.options.map((o) => o.optionId) });
       // The agent withdrew the request (for example, its turn was cancelled).
       signal.addEventListener("abort", () => this.resolvePermission(session.sessionId, requestId, null), {
         once: true,
@@ -986,7 +1117,7 @@ export class Hub implements HarnessEvents {
   // ---- helpers -------------------------------------------------------------
 
   private mcpServers(captures: string) {
-    const servers = this.captures?.mcpServers(captures, this.browserTools()) ?? [];
+    const servers = this.captures?.mcpServers(captures, this.browserTools(), this.browserSites()) ?? [];
     return servers;
   }
 
@@ -997,10 +1128,20 @@ export class Hub implements HarnessEvents {
     const id = request.toolCall.toolCallId;
     const kind = request.toolCall.kind ?? session.toolKinds.get(id);
     if (!kind || !EDIT_KINDS.has(kind)) return false;
-    const paths = [
+    // A session in / or the home folder (or above it) reaches shell startup files, ~/.local/bin and
+    // the like: there, "edits" means asking.
+    const root = realish(session.cwd);
+    const home = realish(homedir());
+    if (root === sep || home === root || home.startsWith(root + sep)) return false;
+    const reported = [
       ...(request.toolCall.locations ?? []).map((l) => l.path),
       ...(session.toolLocations.get(id) ?? []),
     ];
+    // Also every path in the tool's own input: an agent may report fewer than it touches.
+    const input = [...pathsIn(request.toolCall.rawInput), ...pathsIn(session.toolInputs.get(id))];
+    const paths = [...new Set([...reported, ...input])];
+    // A move names two paths; with fewer, the other isn't known.
+    if (kind === "move" && paths.length < 2) return false;
     // Without knowing which files it touches, it can't be checked: ask.
     return paths.length > 0 && paths.every((path) => this.safeToAutoApprove(session.cwd, path));
   }
@@ -1012,7 +1153,8 @@ export class Hub implements HarnessEvents {
     const rel = relative(root, full);
     if (rel.startsWith("..") || isAbsolute(rel)) return false;
     if (this.protectedDirs.some((dir) => full === dir || full.startsWith(dir + sep))) return false;
-    return !rel.split(sep).some((part) => SENSITIVE_PARTS.has(part));
+    const parts = rel.split(sep);
+    return !parts.some((part) => SENSITIVE_PARTS.has(part)) && !sensitiveName(parts.at(-1) ?? "");
   }
 
   private harness(id: string): Harness {
@@ -1058,7 +1200,8 @@ function buildPrompt(text: string, attachments: Attachment[], caps: PromptCapabi
       blocks.push({ type: "resource", resource: { uri, mimeType: file.mimeType || "text/plain", text: content.toString("utf8") } });
     } else {
       // Harnesses without embedded files get them as plain text in the prompt.
-      inlined.push(`<file name="${file.name}">\n${content.toString("utf8")}\n</file>`);
+      const name = file.name.replace(/[<>&"\n\r]/g, (c) => `&#${c.charCodeAt(0)};`);
+      inlined.push(`<file name="${name}">\n${content.toString("utf8")}\n</file>`);
     }
   }
   return [{ type: "text", text: inlined.length ? `${text}\n\n${inlined.join("\n\n")}` : text }, ...blocks];
@@ -1138,3 +1281,19 @@ const REVIEW_PROMPT =
   "where <line> is the line in the new version of the file (count from the @@ headers). End with one line:\n" +
   "SUMMARY: <one sentence on the change as a whole>\n" +
   "If nothing is worth flagging, answer only the SUMMARY line.";
+
+/** Keys in a tool's input that usually hold file paths. */
+const PATH_KEYS = /^(path|paths|file|files|file_?path|filename|target|source|src|dest|destination|from|to|old_?path|new_?path|dir|directory|cwd)$/i;
+
+/** The file paths a tool's raw input names (strings under path-like keys, at any depth). */
+function pathsIn(input: unknown, depth = 0): string[] {
+  if (!input || typeof input !== "object" || depth > 4) return [];
+  const out: string[] = [];
+  for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    if (PATH_KEYS.test(key)) {
+      if (typeof value === "string" && value) out.push(value);
+      else if (Array.isArray(value)) out.push(...value.filter((v): v is string => typeof v === "string" && !!v));
+    } else if (typeof value === "object") out.push(...pathsIn(value, depth + 1));
+  }
+  return out;
+}

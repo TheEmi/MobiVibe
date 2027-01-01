@@ -33,13 +33,13 @@ export class Captures {
   }
 
   /** The MCP server that gives a session's agent the browser tools; none without a browser. */
-  mcpServers(key: string, mode: "ask" | "auto" | "off"): McpServer[] {
+  mcpServers(key: string, mode: "ask" | "auto" | "off", sites: "local" | "any" = "local"): McpServer[] {
     if (!this.chromium || !KEY.test(key) || mode === "off") return [];
     return [
       {
         name: "mobivibe-browser",
         command: process.execPath,
-        args: [SCRIPT, "--dir", join(this.root, key), "--chromium", this.chromium, "--mode", mode],
+        args: [SCRIPT, "--dir", join(this.root, key), "--chromium", this.chromium, "--mode", mode, "--sites", sites],
         env: [],
       },
     ];
@@ -54,6 +54,32 @@ export class Captures {
       .map((f) => this.read(key, f))
       .filter((c): c is Capture => !!c)
       .sort((a, b) => a.at.localeCompare(b.at));
+  }
+
+  /** Delete captures older than `days` days (0: keep everything). Returns how many went. */
+  sweep(days: number): number {
+    if (!days || days <= 0) return 0;
+    const cutoff = Date.now() - days * 24 * 3600_000;
+    let removed = 0;
+    for (const key of readdirSync(this.root)) {
+      if (!KEY.test(key)) continue;
+      const dir = join(this.root, key);
+      let names: string[];
+      try {
+        names = readdirSync(dir);
+      } catch {
+        continue;
+      }
+      for (const name of names.filter((n) => n.endsWith(".json"))) {
+        const capture = this.read(key, name);
+        const at = capture ? Date.parse(capture.at) : Number.NaN;
+        if (!capture || !(at < cutoff)) continue;
+        for (const f of capture.files) rmSync(join(dir, f), { force: true });
+        rmSync(join(dir, name), { force: true });
+        removed++;
+      }
+    }
+    return removed;
   }
 
   /** Delete a session's captures, with the session. */

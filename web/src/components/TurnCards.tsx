@@ -18,9 +18,13 @@ export function CheckpointCard(props: { sessionId: string; item: CheckpointItem 
   const undo = () => {
     const n = props.item.files.length;
     const ok = confirm(
-      `Put ${n === 1 ? "this file" : `these ${n} files`} back as they were before this turn?\n\n` +
-        "Everything changed in this folder since then is undone too, by the agent or by you. " +
-        "You can undo the rewind afterwards.",
+      props.item.shared.length
+        ? `Put back the files this turn's tools changed, as they were before it?\n\n` +
+            `${props.item.shared.join(", ")} also worked in this folder, so files only it changed are left alone. ` +
+            "You can undo the rewind afterwards."
+        : `Put ${n === 1 ? "this file" : `these ${n} files`} back as they were before this turn?\n\n` +
+            "Everything changed in this folder since then is undone too, by the agent or by you. " +
+            "You can undo the rewind afterwards.",
     );
     if (ok && !rewindTo(props.sessionId, props.item.before)) showError("Not connected to the gateway");
   };
@@ -35,6 +39,11 @@ export function CheckpointCard(props: { sessionId: string; item: CheckpointItem 
           <Icon name="undo" size={14} /> Undo turn
         </button>
       </div>
+      <Show when={props.item.shared.length}>
+        <div class="turn-note small muted">
+          {props.item.shared.join(", ")} also changed files in this folder during this turn: some of these changes may be its.
+        </div>
+      </Show>
       <FileDiffs sessionId={props.sessionId} files={props.item.files} from={props.item.before} to={props.item.after} />
     </div>
   );
@@ -58,6 +67,13 @@ export function RewindCard(props: { sessionId: string; item: RewindItem }) {
           </button>
         </Show>
       </div>
+      <Show when={props.item.skipped.length}>
+        <div class="turn-note small muted">
+          Left {props.item.skipped.length} {props.item.skipped.length === 1 ? "file" : "files"} alone that another session in this
+          folder changed: {props.item.skipped.slice(0, 5).join(", ")}
+          {props.item.skipped.length > 5 ? "…" : ""}
+        </div>
+      </Show>
       <FileDiffs sessionId={props.sessionId} files={props.item.files} from={props.item.from} to={props.item.to} />
     </div>
   );

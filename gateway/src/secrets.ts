@@ -15,7 +15,16 @@ const RESERVED = new Set([
   "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TERM", "COLORTERM", "LANG", "TZ",
   "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "NODE_OPTIONS", "NODE_PATH", "BASH_ENV", "ENV",
   "PROMPT_COMMAND", "GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+  // run a program, or load code, when something starts
+  "GIT_SSH_COMMAND", "GIT_SSH", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_EXEC_PATH", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT", "GIT_EDITOR", "GIT_PAGER", "EDITOR", "VISUAL", "PAGER", "BROWSER",
+  "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PERL5OPT", "PERL5LIB", "RUBYOPT", "RUBYLIB", "ZDOTDIR",
 ]);
+
+function reserved(name: string): boolean {
+  const upper = name.toUpperCase();
+  return upper.startsWith("MOBIVIBE_") || RESERVED.has(upper) || /^(GIT_CONFIG_(KEY|VALUE)_\d+|DYLD_.*|LD_.*)$/.test(upper);
+}
 
 const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const MAX_VALUE = 16 * 1024;
@@ -47,14 +56,15 @@ export class Secrets {
   }
 
   env(): Record<string, string> {
-    return Object.fromEntries(Object.entries(this.values).map(([name, { value }]) => [name, value]));
+    // (Names saved before they were reserved don't go out either.)
+    return Object.fromEntries(Object.entries(this.values).filter(([name]) => !reserved(name)).map(([name, { value }]) => [name, value]));
   }
 
   set(name: unknown, value: unknown): void {
     if (typeof name !== "string" || !NAME.test(name)) {
       throw new Error("Use letters, digits and _ for the name, not starting with a digit");
     }
-    if (name.startsWith("MOBIVIBE_") || RESERVED.has(name.toUpperCase())) {
+    if (reserved(name)) {
       throw new Error(`${name} can't be set here`);
     }
     if (typeof value !== "string" || !value) throw new Error("Enter a value");

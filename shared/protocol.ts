@@ -182,11 +182,31 @@ export type GatewayEvent =
    * The files a turn changed. `before` and `after` are checkpoints (snapshots of the
    * session folder) taken around the turn; rewinding to `before` undoes the turn.
    */
-  | { kind: "checkpoint"; before: string; after: string; files: ChangedFile[]; at: number }
+  | {
+      kind: "checkpoint";
+      before: string;
+      after: string;
+      files: ChangedFile[];
+      at: number;
+      /** When the turn started. */
+      started?: number;
+      /** Files the turn's own tool calls named (relative to the session folder). */
+      touched?: string[];
+      /** Other sessions (titles) changed files in this folder during the turn: some changes may be theirs. */
+      shared?: string[];
+    }
   /** This session continues an earlier one, whose transcript the agent gets with the first prompt. */
   | { kind: "continued"; fromSessionId: string; title: string | null }
   /** Files were put back as they were at checkpoint `to`. `from` is a snapshot of what they were, to undo the rewind. */
-  | { kind: "rewind"; to: string; from: string; files: ChangedFile[]; at: number }
+  | {
+      kind: "rewind";
+      to: string;
+      from: string;
+      files: ChangedFile[];
+      at: number;
+      /** Changed files left alone because other sessions in the folder may have changed them. */
+      skipped?: string[];
+    }
   /** An agent reviewed the session's changes (or is reviewing them): `id` ties the updates together. */
   | {
       kind: "review";
@@ -210,6 +230,10 @@ export interface AppSettings {
    * auto = whenever the agent thinks it helps, off = not offered. New and reopened sessions.
    */
   browserTools: "ask" | "auto" | "off";
+  /** Which sites the browser tools may open: this machine's (dev servers), or any. */
+  browserSites: "local" | "any";
+  /** Screenshots and videos older than this many days are deleted; 0 keeps them. */
+  captureDays: number;
   /** Where new sessions in a git repository work: their own branch (worktree), or the folder itself. */
   sessionMode: SessionMode;
   /** New sessions: an agent reviews the changes after every turn that changed files. */
@@ -394,7 +418,7 @@ export interface DirListing {
   /** Whether the folder is a git repository. */
   isGitRepo: boolean;
   /** The git repository the folder is in, and how many files have uncommitted changes. */
-  repo?: { root: string; changes: number } | null;
+  repo?: { root: string; changes: number; empty?: boolean } | null;
 }
 
 /** WebSocket subprotocol. The token travels as a second subprotocol so it never appears in URLs or logs. */

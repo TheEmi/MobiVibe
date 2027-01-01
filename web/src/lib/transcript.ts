@@ -39,8 +39,8 @@ export type Item =
       auto: boolean;
     }
   /** What a turn changed, with the checkpoints around it. */
-  | { kind: "checkpoint"; before: string; after: string; files: ChangedFile[] }
-  | { kind: "rewind"; to: string; from: string; files: ChangedFile[] }
+  | { kind: "checkpoint"; before: string; after: string; files: ChangedFile[]; shared: string[] }
+  | { kind: "rewind"; to: string; from: string; files: ChangedFile[]; skipped: string[] }
   | { kind: "continued"; fromSessionId: string; title: string | null }
   | { kind: "capture"; capture: Capture }
   | {
@@ -148,11 +148,11 @@ function applyEvent(view: SessionView, event: GatewayEvent): void {
     }
 
     case "checkpoint":
-      items.push({ kind: "checkpoint", before: event.before, after: event.after, files: event.files });
+      items.push({ kind: "checkpoint", before: event.before, after: event.after, files: event.files, shared: event.shared ?? [] });
       return;
 
     case "rewind":
-      items.push({ kind: "rewind", to: event.to, from: event.from, files: event.files });
+      items.push({ kind: "rewind", to: event.to, from: event.from, files: event.files, skipped: event.skipped ?? [] });
       return;
 
     case "continued":

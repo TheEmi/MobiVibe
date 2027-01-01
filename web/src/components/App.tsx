@@ -28,8 +28,10 @@ export function App() {
           />
           <div class="drawer-bg" onClick={() => setDrawerOpen(false)} />
           <main class="main">
+            {/* Keyed: each session gets its own view, so tabs, terminal and preview don't carry over to the next. */}
             <Show
               when={activeSession()}
+              keyed
               fallback={
                 <div class="home">
                   <header class="chat-head">
@@ -56,7 +58,7 @@ export function App() {
                 </div>
               }
             >
-              {(id) => <Session sessionId={id()} />}
+              {(id) => <Session sessionId={id} />}
             </Show>
           </main>
         </div>

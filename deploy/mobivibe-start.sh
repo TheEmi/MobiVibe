@@ -2,6 +2,7 @@
 # Prepares /home/mobivibe (a persistent volume) and starts the MobiVibe gateway as mobivibe.
 # Runs as root. Settings come from the environment, all optional:
 #   MOBIVIBE_TOKEN       access token (default: created on the first start, kept in the volume)
+#   MOBIVIBE_TOKEN_HASH  or only its hash, sha256:<hex> (node gateway/src/hash-token.ts makes one)
 #   MOBIVIBE_GIT_NAME    name and email for the agents' commits (optional)
 #   MOBIVIBE_GIT_EMAIL
 #   MOBIVIBE_PREVIEW_HOST / MOBIVIBE_PREVIEW_URL   where previews are reached (optional)
@@ -36,11 +37,17 @@ if [ -n "${MOBIVIBE_GIT_EMAIL:-}" ]; then as_user git config --global user.email
 as_user git config --global init.defaultBranch main >/dev/null 2>&1 || true
 
 token_file="$HOME_DIR/.config/mobivibe/token"
-if [ -z "${MOBIVIBE_TOKEN:-}" ] && [ ! -s "$token_file" ]; then
+# The link with the token is printed once, when the token is created: platforms keep logs where
+# others may read them, so later starts don't repeat it.
+if [ -n "${MOBIVIBE_TOKEN_HASH:-}" ]; then
+  echo "mobivibe-start: open https://<your domain>/ and sign in with your token (MOBIVIBE_TOKEN_HASH is set)"
+elif [ -z "${MOBIVIBE_TOKEN:-}" ] && [ ! -s "$token_file" ]; then
   as_user sh -c "umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > '$token_file' && echo >> '$token_file'"
+  echo "mobivibe-start: open https://<your domain>/#token=$(cat "$token_file")"
+  echo "mobivibe-start: (shown only this once; the token is in $token_file)"
+else
+  echo "mobivibe-start: open https://<your domain>/ and sign in with the token in $token_file (or MOBIVIBE_TOKEN)"
 fi
-echo "mobivibe-start: open https://<your domain>/#token=${MOBIVIBE_TOKEN:-$(cat "$token_file")}"
-echo "mobivibe-start: (the token is in $token_file)"
 
 # Previews of sites that bind to localhost only need a loopback interface.
 ip link set lo up 2>/dev/null || true

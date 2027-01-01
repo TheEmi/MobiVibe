@@ -1,4 +1,4 @@
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import { api } from "../lib/api.ts";
 import { platformKind } from "../lib/platform.ts";
 import { connection, showError } from "../lib/store.ts";
@@ -10,6 +10,15 @@ const SHARE_TIMES = [
   { label: "1 day", hours: 24 },
   { label: "7 days", hours: 24 * 7 },
 ];
+
+/**
+ * The port this browser's preview login points at. Every preview shares one address and one login
+ * cookie, so opening a preview in another tab switches it: a frame that shows up again logs back
+ * in to its own port when it isn't the current one.
+ */
+const LOGIN_KEY = "mobivibe.previewPort";
+const loggedInPort = () => Number(localStorage.getItem(LOGIN_KEY) ?? 0) || null;
+const setLoggedInPort = (port: number) => localStorage.setItem(LOGIN_KEY, String(port));
 
 /** Find the dev servers on the gateway's machine and show one, through the gateway's preview proxy. */
 export function PreviewPanel(props: { sessionId: string; visible: boolean }) {
@@ -87,8 +96,10 @@ export function PreviewPanel(props: { sessionId: string; visible: boolean }) {
       // In a browser the preview sits in a frame. The desktop and phone apps load the client from
       // their own origin, where the preview's login cookie would be a third-party one, so they
       // open it in its own window instead.
-      if (platformKind === "web") setFrame({ port, url, key: Date.now() });
-      else window.open(url, "_blank");
+      if (platformKind === "web") {
+        setLoggedInPort(port);
+        setFrame({ port, url, key: Date.now() });
+      } else window.open(url, "_blank", "noopener");
     } catch (e) {
       showError(e);
     }
@@ -129,7 +140,39 @@ export function PreviewPanel(props: { sessionId: string; visible: boolean }) {
     </div>
   );
 
-  const reload = () => setFrame((f) => f && { ...f, url: `${origin()}/`, key: Date.now() });
+  /** Log the frame back in to its port (another preview switched the login), or just reload it. */
+  const reload = async () => {
+    const f = frame();
+    if (!f) return;
+    if (loggedInPort() !== f.port) {
+      try {
+        const url = await link(f.port);
+        setLoggedInPort(f.port);
+        setFrame({ ...f, url, key: Date.now() });
+      } catch (e) {
+        showError(e);
+      }
+      return;
+    }
+    setFrame({ ...f, url: `${origin()}/`, key: Date.now() });
+  };
+  createEffect(
+    () => props.visible,
+    (visible) => {
+      const f = frame();
+      if (visible && f && loggedInPort() !== f.port) void reload();
+    },
+    { defer: true },
+  );
+  // Back to this tab after another one opened a different preview.
+  onSettled(() => {
+    const back = () => {
+      const f = frame();
+      if (document.visibilityState === "visible" && props.visible && f && loggedInPort() !== f.port) void reload();
+    };
+    document.addEventListener("visibilitychange", back);
+    return () => document.removeEventListener("visibilitychange", back);
+  });
 
   return (
     <div class="panel preview">

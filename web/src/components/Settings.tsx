@@ -861,6 +861,42 @@ function BrowserToolsSetting() {
           </select>
         )}
       </Show>
+      <Show when={settings()}>
+        {(s) => (
+          <label class="field">
+            <span>Which sites the browser may open</span>
+            <select
+              value={s().browserSites}
+              onChange={(e) =>
+                void api.setSettings(connection(), { browserSites: e.currentTarget.value as AppSettings["browserSites"] }).then(setSettings, showError)
+              }
+            >
+              <option value="local">Only this machine's (your dev servers)</option>
+              <option value="any">Any website</option>
+            </select>
+          </label>
+        )}
+      </Show>
+      <Show when={settings()}>
+        {(s) => (
+          <label class="field">
+            <span>Keep screenshots and videos</span>
+            <select
+              value={String(s().captureDays)}
+              onChange={(e) => void api.setSettings(connection(), { captureDays: Number(e.currentTarget.value) }).then(setSettings, showError)}
+            >
+              <For each={[7, 30, 90, 365].includes(s().captureDays) || s().captureDays === 0 ? [] : [s().captureDays]}>
+                {(d) => <option value={String(d)}>{d} days</option>}
+              </For>
+              <option value="7">7 days</option>
+              <option value="30">30 days</option>
+              <option value="90">90 days</option>
+              <option value="365">1 year</option>
+              <option value="0">Forever</option>
+            </select>
+          </label>
+        )}
+      </Show>
       <span class="small muted">Applies to sessions started or reopened after the change.</span>
     </section>
   );

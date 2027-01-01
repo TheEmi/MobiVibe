@@ -54,7 +54,7 @@ export function CaptureCard(props: { sessionId: string; capture: Capture }) {
           </span>
         </Show>
       </div>
-      <Show when={!failed()} fallback={<div class="small muted">This capture's file is gone.</div>}>
+      <Show when={!failed()} fallback={<div class="small muted">This capture's files were deleted (old screenshots and videos are cleaned up, see Settings → Agents).</div>}>
         <Show when={src()} fallback={<div class="capture-media loading" />}>
           {(url) =>
             isVideo() ? (

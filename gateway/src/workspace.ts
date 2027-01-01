@@ -1,18 +1,41 @@
 // Files and git inside a session's folder.
 import { execFile } from "node:child_process";
 import { open, readdir, stat } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { FileContent, FileListing, GitFile, GitResult, GitStatus } from "../../shared/protocol.ts";
 
 /** Largest file the viewer shows. */
 const MAX_VIEW_BYTES = 1024 * 1024;
 
 /** Resolve `rel` inside `root`, refusing paths that climb out of it. */
-export function resolveInside(root: string, rel: string): string {
+export function resolveInside(root: string, rel: string, { follow = true }: { follow?: boolean } = {}): string {
   const full = resolve(root, rel || ".");
   const back = relative(root, full);
   if (back.startsWith("..") || isAbsolute(back)) throw new Error("Path is outside the session folder");
+  // A symlink in the folder may point anywhere: check where it really leads. With follow false
+  // (deleting, restoring), the last part may be a link itself, as long as its folder is inside.
+  const realRoot = realExisting(root);
+  const real = follow ? realExisting(full) : join(realExisting(dirname(full)), basename(full));
+  const realBack = relative(realRoot, real);
+  if (realBack.startsWith("..") || isAbsolute(realBack)) throw new Error("Path leads outside the session folder");
   return full;
+}
+
+/** The real path of `path`, or of its nearest existing parent with the rest appended. */
+function realExisting(path: string): string {
+  let rest = "";
+  let at = path;
+  for (;;) {
+    try {
+      return join(realpathSync(at), rest);
+    } catch {
+      const up = dirname(at);
+      if (up === at) return path;
+      rest = join(basename(at), rest);
+      at = up;
+    }
+  }
 }
 
 export async function listFiles(root: string, rel: string): Promise<FileListing> {
@@ -34,6 +57,8 @@ export async function listFiles(root: string, rel: string): Promise<FileListing>
 
 export async function readFile(root: string, rel: string): Promise<FileContent> {
   const full = resolveInside(root, rel);
+  // Only regular files: a FIFO or a device would hang the read.
+  if (!(await stat(full)).isFile()) throw new Error("Not a regular file");
   const handle = await open(full, "r");
   try {
     const { size } = await handle.stat();

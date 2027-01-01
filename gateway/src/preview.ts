@@ -29,7 +29,17 @@ interface Share {
   host: string;
   createdAt: number;
   expiresAt: number;
+  /** The program that was listening when the link was made: another one on the port later isn't shown. */
+  program?: Program | null;
 }
+
+/** What identifies the program behind a port: its command line and folder. */
+interface Program {
+  cmdline: string;
+  cwd: string | null;
+}
+/** How long a check that a share's program still holds its port is trusted. */
+const PROGRAM_CHECK_TTL = 5_000;
 /** How long a one-time link works. */
 const CODE_TTL = 60_000;
 /** How long a preview login lasts. */
@@ -49,8 +59,10 @@ export class Preview {
   private readonly blocked: Set<number>;
   private readonly sharesPath: string;
   private shares: Share[] = [];
-  /** Open WebSockets of share visitors, closed when their share is revoked. */
+  /** Open WebSockets of share visitors, closed when their share is revoked or expires. */
   private readonly shareSockets = new Map<string, Set<Socket>>();
+  /** Recent checks that a share's program still holds its port: share id → when, and the answer. */
+  private readonly programChecks = new Map<string, { at: number; ok: boolean }>();
 
   constructor(host: string, port: number, gatewayPort: number, configDir: string) {
     this.port = port;
@@ -67,6 +79,32 @@ export class Preview {
     server.on("upgrade", (req, socket, head) => this.upgrade(req, socket as Socket, head));
     server.on("error", (error) => console.error(`preview proxy on port ${port}: ${error.message}`));
     server.listen(port, host);
+    // Expired shares: close their visitors' WebSockets, forget old logins.
+    setInterval(() => this.sweep(), 60_000).unref();
+  }
+
+  private sweep(): void {
+    const now = Date.now();
+    for (const share of this.shares) {
+      if (share.expiresAt < now) this.closeSockets(share.id);
+    }
+    this.pruneShares();
+    for (const [id, visit] of this.visits) if (visit.expires < now) this.visits.delete(id);
+    for (const [code, t] of this.codes) if (t.expires < now) this.codes.delete(code);
+  }
+
+  private closeSockets(shareId: string): void {
+    for (const socket of this.shareSockets.get(shareId) ?? []) socket.destroy();
+    this.shareSockets.delete(shareId);
+    this.programChecks.delete(shareId);
+  }
+
+  /** Turn off shares of servers running in `dir` (its session was deleted). */
+  revokeSharesIn(dir: string): void {
+    for (const share of [...this.shares]) {
+      const cwd = share.program?.cwd;
+      if (cwd && (cwd === dir || cwd.startsWith(dir + "/"))) this.revokeShare(share.id);
+    }
   }
 
   /** A one-time path that logs a browser in to the preview of `port`. */
@@ -83,6 +121,7 @@ export class Preview {
   async share(port: number, hours: number): Promise<PreviewShare> {
     const host = await this.target(port);
     if (!Number.isFinite(hours) || hours <= 0) throw new Error("Pick how long the link lasts");
+    const program = (await scanPorts()).get(port)?.program ?? null;
     const now = Date.now();
     const share: Share = {
       id: randomBytes(6).toString("hex"),
@@ -91,6 +130,7 @@ export class Preview {
       host,
       createdAt: now,
       expiresAt: now + Math.min(hours, MAX_SHARE_HOURS) * 3600_000,
+      program,
     };
     this.shares.push(share);
     this.saveShares();
@@ -105,13 +145,12 @@ export class Preview {
   revokeShare(id: string): void {
     this.shares = this.shares.filter((s) => s.id !== id);
     this.saveShares();
-    for (const socket of this.shareSockets.get(id) ?? []) socket.destroy();
-    this.shareSockets.delete(id);
+    this.closeSockets(id);
   }
 
   /** Local servers, those started inside `cwd` first. */
   async ports(cwd: string): Promise<PreviewPort[]> {
-    const found = await listeningPorts();
+    const found = [...(await scanPorts()).values()].flatMap((p) => (p.hidden || !p.info ? [] : [p.info]));
     return found
       .filter((p) => !this.blocked.has(p.port))
       .map((p) => ({ ...p, inSession: p.cwd !== null && (p.cwd === cwd || p.cwd.startsWith(cwd + "/")) }))
@@ -122,6 +161,7 @@ export class Preview {
   private async target(port: number): Promise<string> {
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Not a port number");
     if (this.blocked.has(port)) throw new Error("That's MobiVibe's own port");
+    if ((await scanPorts()).get(port)?.hidden) throw new Error("That port is a browser or an agent, not an app to preview");
     const host = await reachableHost(port);
     if (!host) throw new Error(`Nothing is listening on port ${port}`);
     return host;
@@ -201,7 +241,30 @@ export class Preview {
 
     const target = this.visit(req);
     if (!target) return page(res, 401, "Open the preview from MobiVibe to see it here.");
+    if (target.shareId) {
+      void this.sameProgram(target.shareId).then((ok) => {
+        if (ok) this.proxy(req, res, target);
+        else page(res, 410, "The app this link showed isn't running any more.");
+      });
+      return;
+    }
+    this.proxy(req, res, target);
+  }
 
+  /** Whether a share's port is still held by the program it was made for. */
+  private async sameProgram(shareId: string): Promise<boolean> {
+    const share = this.shares.find((s) => s.id === shareId);
+    if (!share) return false;
+    if (!share.program) return true; // not ours to see (another user's process): nothing to compare
+    const cached = this.programChecks.get(shareId);
+    if (cached && Date.now() - cached.at < PROGRAM_CHECK_TTL) return cached.ok;
+    const now = (await scanPorts()).get(share.port);
+    const ok = !!now?.program && now.program.cmdline === share.program.cmdline && now.program.cwd === share.program.cwd;
+    this.programChecks.set(shareId, { at: Date.now(), ok });
+    return ok;
+  }
+
+  private proxy(req: IncomingMessage, res: ServerResponse, target: Target): void {
     const upstream = request(
       {
         host: target.host,
@@ -235,6 +298,17 @@ export class Preview {
       return;
     }
     if (target.shareId) {
+      void this.sameProgram(target.shareId).then((ok) => {
+        if (ok) this.pipeUpgrade(req, socket, head, target);
+        else socket.end("HTTP/1.1 410 Gone\r\nConnection: close\r\n\r\n");
+      });
+      return;
+    }
+    this.pipeUpgrade(req, socket, head, target);
+  }
+
+  private pipeUpgrade(req: IncomingMessage, socket: Socket, head: Buffer, target: Target & { shareId?: string }): void {
+    if (target.shareId) {
       const sockets = this.shareSockets.get(target.shareId) ?? new Set<Socket>();
       sockets.add(socket);
       this.shareSockets.set(target.shareId, sockets);
@@ -261,8 +335,10 @@ function forwardHeaders(req: IncomingMessage, target: Target): Record<string, st
   const headers: Record<string, string | string[] | undefined> = { ...req.headers };
   const self = `localhost:${target.port}`;
   // Vite and others refuse unknown Host and Origin headers (DNS rebinding protection).
+  // Origin only for the preview's own requests: another site's keeps its Origin, so the dev
+  // server's cross-site checks still apply to it.
+  if (headers.origin && sameOrigin(req)) headers.origin = `http://${self}`;
   headers.host = self;
-  if (headers.origin) headers.origin = `http://${self}`;
   if (typeof headers.referer === "string") {
     try {
       const ref = new URL(headers.referer);
@@ -274,7 +350,7 @@ function forwardHeaders(req: IncomingMessage, target: Target): Record<string, st
   const rest = (headers.cookie as string | undefined)
     ?.split(";")
     .map((c) => c.trim())
-    .filter((c) => c && !c.startsWith(`${COOKIE}=`))
+    .filter((c) => c && !c.startsWith(`${COOKIE}=`) && !c.startsWith(`${SHARE_COOKIE}=`))
     .join("; ");
   if (rest) headers.cookie = rest;
   else delete headers.cookie;
@@ -282,6 +358,20 @@ function forwardHeaders(req: IncomingMessage, target: Target): Record<string, st
   delete headers["x-forwarded-proto"];
   delete headers["x-forwarded-host"];
   return headers;
+}
+
+/** Whether a request comes from the preview's own pages (not another site). */
+function sameOrigin(req: IncomingMessage): boolean {
+  const site = req.headers["sec-fetch-site"];
+  if (site) return site === "same-origin" || site === "none";
+  // Older browsers: compare Origin with the address the request came to.
+  try {
+    const origin = new URL(String(req.headers.origin)).host;
+    const forwarded = String(req.headers["x-forwarded-host"] ?? "").split(",")[0]!.trim();
+    return origin === req.headers.host || (!!forwarded && origin === forwarded);
+  } catch {
+    return false;
+  }
 }
 
 function localPath(location: string, port: number): string {
@@ -332,8 +422,17 @@ function reachableHost(port: number): Promise<string | null> {
 
 // ---- finding servers (Linux /proc) -------------------------------------------
 
+interface Listener {
+  /** null: another user's process, not ours to see. */
+  info: Omit<PreviewPort, "inSession"> | null;
+  program: Program | null;
+  /** Never an app to preview (a browser's DevTools port, an agent). */
+  hidden: boolean;
+}
+
 /** TCP ports listening on this machine, with the program behind each when it's ours to see. */
-async function listeningPorts(): Promise<Omit<PreviewPort, "inSession">[]> {
+async function scanPorts(): Promise<Map<number, Listener>> {
+  const result = new Map<number, Listener>();
   const sockets = new Map<string, number>(); // socket inode → port
   for (const file of ["/proc/net/tcp", "/proc/net/tcp6"]) {
     const text = await readFile(file, "utf8").catch(() => "");
@@ -345,10 +444,9 @@ async function listeningPorts(): Promise<Omit<PreviewPort, "inSession">[]> {
       sockets.set(cols[9]!, parseInt(portHex, 16));
     }
   }
-  if (sockets.size === 0) return [];
+  if (sockets.size === 0) return result;
 
-  // null: a port we know isn't an app to preview.
-  const found = new Map<number, Omit<PreviewPort, "inSession"> | null>();
+  const found = result;
   const pids = (await readdir("/proc").catch(() => [] as string[])).filter((name) => /^\d+$/.test(name));
   for (const pid of pids) {
     if (found.size === sockets.size) break;
@@ -365,21 +463,22 @@ async function listeningPorts(): Promise<Omit<PreviewPort, "inSession">[]> {
         readlink(`/proc/${pid}/cwd`).catch(() => null),
       ]);
       const argv = cmdline.split("\0").filter(Boolean);
+      const program = { cmdline: argv.join(" "), cwd };
       if (notAnApp(argv, comm.trim())) {
-        found.set(port, null);
+        found.set(port, { info: null, program, hidden: true });
         continue;
       }
-      found.set(port, {
+      found.set(port, { program, hidden: false, info: {
         port,
         // The program's own name; comm can be a thread name (Node's is "node-MainThread").
         // Chromium-based programs rewrite argv[0] into their whole command line: keep the first word.
         command: (argv[0] ? shortArg(argv[0].split(" ")[0]!) : comm.trim()).slice(0, 40),
         args: cmdline.split("\0").filter(Boolean).slice(0, 4).map(shortArg).join(" ").slice(0, 120),
         cwd,
-      });
+      } });
     }
   }
-  return [...found.values()].filter((p): p is Omit<PreviewPort, "inSession"> => p !== null);
+  return result;
 }
 
 /** Agent programs: their own ports are internal (a dev server an agent starts is its own process). */

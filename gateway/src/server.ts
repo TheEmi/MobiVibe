@@ -27,7 +27,7 @@ import {
   switchBranch,
   sync,
 } from "./versioning.ts";
-import type { Config } from "./config.ts";
+import { hashToken, type Config } from "./config.ts";
 import { errorMessage, type Hub, type Subscriber } from "./hub.ts";
 import type { Preview } from "./preview.ts";
 import type { Push } from "./push.ts";
@@ -77,9 +77,8 @@ export interface Services {
 export function startServer(config: Config, { hub, terminals, push, preview, voice, secrets, tailscale, gitAccounts, captures, agentAccounts, settings }: Services) {
   const tokenOk = (candidate: string | undefined): boolean => {
     if (!candidate) return false;
-    const a = Buffer.from(candidate);
-    const b = Buffer.from(config.token);
-    return a.length === b.length && timingSafeEqual(a, b);
+    // Compared as SHA-256 hashes: equal length, and works when only the hash is configured.
+    return timingSafeEqual(hashToken(candidate), config.tokenHash);
   };
 
   const server = createServer((req, res) => {
@@ -673,16 +672,18 @@ async function listDirs(path: string): Promise<DirListing> {
   // In a repository: sessions can get their own branch, and may bring uncommitted changes along.
   const root = await repoRoot(full);
   let changes = 0;
+  let empty = false;
   if (root) {
     const status = await git(root, ["status", "--porcelain"]);
     changes = status.stdout.split("\n").filter(Boolean).length;
+    empty = (await git(root, ["rev-parse", "--verify", "-q", "HEAD"])).code !== 0;
   }
   return {
     path: full,
     parent: full === "/" ? null : dirname(full),
     dirs,
     isGitRepo: existsSync(join(full, ".git")),
-    repo: root ? { root, changes } : null,
+    repo: root ? { root, changes, empty } : null,
   };
 }
 
