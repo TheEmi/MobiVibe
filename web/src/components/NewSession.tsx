@@ -16,6 +16,24 @@ export function NewSession(props: { onClose: () => void }) {
   const [saved, setSaved] = createSignal<SessionSummary[]>([]);
   const [busy, setBusy] = createSignal(false);
   const [filter, setFilter] = createSignal("");
+  /** The new folder's name while it's being typed; null = not making one. */
+  const [newDir, setNewDir] = createSignal<string | null>(null);
+
+  async function makeDir(e: SubmitEvent) {
+    e.preventDefault();
+    const parent = listing()?.path;
+    const name = newDir()?.trim();
+    if (!parent || !name) return;
+    try {
+      const next = await api.makeDir(connection(), parent, name);
+      setListing(next);
+      setFilter("");
+      setNewDir(null);
+      setSaved([]);
+    } catch (error) {
+      showError(error);
+    }
+  }
 
   const visibleDirs = createMemo(() => {
     const q = filter().toLowerCase();
@@ -124,7 +142,27 @@ export function NewSession(props: { onClose: () => void }) {
               <Show when={listing()?.isGitRepo}>
                 <span class="chip">git</span>
               </Show>
+              <button class="icon-btn" aria-label="New folder" title="New folder" onClick={() => setNewDir((v) => (v === null ? "" : null))}>
+                <Icon name="folder-plus" size={17} />
+              </button>
             </div>
+            <Show when={newDir() !== null}>
+              <form class="picker-new" onSubmit={(e) => void makeDir(e)}>
+                <input
+                  ref={(el) => queueMicrotask(() => el.focus())}
+                  placeholder="New folder name"
+                  aria-label="New folder name"
+                  autocapitalize="off"
+                  spellcheck={false}
+                  value={newDir() ?? ""}
+                  onInput={(e) => setNewDir(e.currentTarget.value)}
+                  onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setNewDir(null))}
+                />
+                <button class="btn primary" disabled={!newDir()?.trim()}>
+                  Create
+                </button>
+              </form>
+            </Show>
             <input
               class="picker-filter"
               placeholder="Filter folders"

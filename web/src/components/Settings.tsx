@@ -2,7 +2,13 @@ import { createMemo, createSignal, For, lazy, onSettled, Show } from "solid-js";
 import { api } from "../lib/api.ts";
 import { connection, refreshHarnesses, showError, state, terminal } from "../lib/store.ts";
 import { ago } from "../lib/util.ts";
-import { LOGIN_TERMINAL, type HarnessInfo, type SecretInfo, type TailscaleStatus } from "../../../shared/protocol.ts";
+import {
+  LOGIN_TERMINAL,
+  type GitAccounts,
+  type HarnessInfo,
+  type SecretInfo,
+  type TailscaleStatus,
+} from "../../../shared/protocol.ts";
 import { Icon } from "./Icon.tsx";
 
 const TerminalPanel = lazy(() => import("./TerminalPanel.tsx"));
@@ -28,6 +34,7 @@ export function Settings(props: { onClose: () => void }) {
   // After a change, agents that still have open sessions run with the old keys.
   const [changed, setChanged] = createSignal(false);
   const [login, setLogin] = createSignal<HarnessInfo | null>(null);
+  const [tab, setTab] = createSignal<"agents" | "git" | "network">("agents");
 
   const stale = createMemo(() => (changed() ? state.harnesses.filter((h) => h.running && h.liveSessions > 0) : []));
   const loginable = createMemo(() => state.harnesses.filter((h) => h.canLogin));
@@ -86,6 +93,30 @@ export function Settings(props: { onClose: () => void }) {
           </button>
         </div>
 
+        <div class="settings-tabs" role="tablist">
+          <For
+            each={[
+              { id: "agents", label: "Agents", icon: "key" },
+              { id: "git", label: "Git", icon: "git-branch" },
+              { id: "network", label: "Network", icon: "network" },
+            ] as const}
+          >
+            {(t) => (
+              <button role="tab" aria-selected={tab() === t.id ? "true" : "false"} class={{ active: tab() === t.id }} onClick={() => setTab(t.id)}>
+                <Icon name={t.icon} size={16} /> {t.label}
+              </button>
+            )}
+          </For>
+        </div>
+
+        <Show when={tab() === "git"}>
+          <GitSection />
+        </Show>
+        <Show when={tab() === "network"}>
+          <TailscaleSection />
+        </Show>
+
+        <Show when={tab() === "agents"}>
         <section>
           <h3>Agent keys</h3>
           <p class="small muted">
@@ -151,8 +182,6 @@ export function Settings(props: { onClose: () => void }) {
           </For>
         </section>
 
-        <TailscaleSection />
-
         <Show when={loginable().length > 0}>
           <section>
             <h3>Sign in</h3>
@@ -176,6 +205,7 @@ export function Settings(props: { onClose: () => void }) {
               {(h) => <LoginPanel harness={h()} onClose={() => setLogin(null)} />}
             </Show>
           </section>
+        </Show>
         </Show>
       </div>
     </div>
@@ -453,5 +483,315 @@ function TailscaleSection() {
         )}
       </Show>
     </section>
+  );
+}
+
+/** Git for the agents: who commits, GitHub sign-in, an SSH key, and tokens for self-hosted servers. */
+function GitSection() {
+  const [git, setGit] = createSignal<GitAccounts | null>(null);
+  const [busy, setBusy] = createSignal(false);
+  const [name, setName] = createSignal<string | null>(null);
+  const [email, setEmail] = createSignal<string | null>(null);
+  const [ghHost, setGhHost] = createSignal("");
+  const [trustInput, setTrustInput] = createSignal("");
+  const [trusted, setTrusted] = createSignal<{ host: string; prints: string[] } | null>(null);
+  const [tokenHost, setTokenHost] = createSignal("");
+  const [tokenUser, setTokenUser] = createSignal("");
+  const [token, setToken] = createSignal("");
+
+  const load = async () => {
+    try {
+      setGit(await api.gitAccounts(connection()));
+    } catch (error) {
+      showError(error);
+    }
+  };
+
+  onSettled(() => {
+    void load();
+    // While GitHub waits for the code, notice when it's been entered.
+    const timer = setInterval(() => git()?.githubLogin && void load(), 2500);
+    return () => clearInterval(timer);
+  });
+
+  const act = async (fn: () => Promise<GitAccounts>) => {
+    setBusy(true);
+    try {
+      setGit(await fn());
+      return true;
+    } catch (error) {
+      showError(error);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const c = () => connection();
+
+  return (
+    <Show when={git()} fallback={<div class="small muted settings-loading">Loading…</div>}>
+      {(g) => (
+        <>
+          <section>
+            <h3>Commit as</h3>
+            <p class="small muted">The name and email on the agents' commits.</p>
+            <form
+              class="stack"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void act(() => api.gitIdentity(c(), name() ?? g().name, email() ?? g().email)).then(
+                  (ok) => ok && (setName(null), setEmail(null)),
+                );
+              }}
+            >
+              <input placeholder="Name" aria-label="Commit name" value={name() ?? g().name} onInput={(e) => setName(e.currentTarget.value)} />
+              <div class="row">
+                <input
+                  class="grow"
+                  type="email"
+                  placeholder="Email"
+                  aria-label="Commit email"
+                  value={email() ?? g().email}
+                  onInput={(e) => setEmail(e.currentTarget.value)}
+                />
+                <button class="btn primary" disabled={busy() || (name() === null && email() === null)}>
+                  Save
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <section>
+            <h3>GitHub</h3>
+            <Show
+              when={g().gh}
+              fallback={<div class="notice small">The GitHub CLI (gh) isn't installed on the server. The Docker image includes it.</div>}
+            >
+              <p class="small muted">
+                Lets the agents clone private repositories, push and open pull requests over HTTPS.
+              </p>
+              <For each={g().github}>
+                {(a) => (
+                  <div class="secret-row">
+                    <span class={["dot", { ok: a.ok }]} />
+                    <span class="grow">
+                      <b>{a.user}</b> <span class="small muted">on {a.host}{a.ok ? "" : " · needs signing in again"}</span>
+                    </span>
+                    <button
+                      class="btn small"
+                      disabled={busy()}
+                      onClick={() => confirm(`Sign ${a.user} out of ${a.host}?`) && void act(() => api.githubLogout(c(), a.host, a.user))}
+                    >
+                      Sign out
+                    </button>
+                  </div>
+                )}
+              </For>
+              <Show
+                when={g().githubLogin}
+                fallback={
+                  <>
+                    <div class="row wrap">
+                      <button class="btn primary" disabled={busy()} onClick={() => void act(() => api.githubLogin(c(), ghHost().trim() || undefined))}>
+                        {busy() ? "Starting…" : g().github.length ? "Add a GitHub account" : "Sign in to GitHub"}
+                      </button>
+                    </div>
+                    <details class="small">
+                      <summary>GitHub Enterprise</summary>
+                      <input
+                        placeholder="github.example.com"
+                        aria-label="GitHub Enterprise server"
+                        value={ghHost()}
+                        onInput={(e) => setGhHost(e.currentTarget.value)}
+                      />
+                    </details>
+                  </>
+                }
+              >
+                {(l) => (
+                  <div class="login-step">
+                    <span class="small">Enter this code on {l().host}:</span>
+                    <div class="row">
+                      <code class="device-code">{l().code}</code>
+                      <CopyText text={l().code} />
+                    </div>
+                    <a class="btn primary" href={l().url} target="_blank" rel="noopener noreferrer">
+                      <Icon name="external-link" size={16} /> Open {l().host}
+                    </a>
+                    <span class="small muted">This updates by itself when you're done.</span>
+                    <button class="btn small" onClick={() => void act(() => api.githubCancel(c()))}>
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </Show>
+            </Show>
+          </section>
+
+          <section>
+            <h3>SSH key</h3>
+            <Show
+              when={g().sshKey}
+              fallback={
+                <>
+                  <p class="small muted">
+                    For git servers reached over SSH (git@…). The key is made on the server and never leaves it; you add its
+                    public half to your git server.
+                  </p>
+                  <div class="row">
+                    <button class="btn" disabled={busy()} onClick={() => void act(() => api.createSshKey(c()))}>
+                      <Icon name="key" size={16} /> Create an SSH key
+                    </button>
+                  </div>
+                </>
+              }
+            >
+              {(key) => (
+                <>
+                  <p class="small muted">Add this public key to your account on each git server.</p>
+                  <textarea class="ssh-key" readonly rows={3} value={key()} onFocus={(e) => e.currentTarget.select()} />
+                  <div class="row wrap">
+                    <CopyText text={key()} label="Copy key" />
+                    <a class="btn small" href="https://github.com/settings/ssh/new" target="_blank" rel="noopener noreferrer">
+                      Add to GitHub
+                    </a>
+                    <a class="btn small" href="https://gitlab.com/-/user_settings/ssh_keys" target="_blank" rel="noopener noreferrer">
+                      Add to GitLab
+                    </a>
+                  </div>
+                  <span class="small muted">On Gitea, Forgejo or your own GitLab: Settings → SSH keys.</span>
+                </>
+              )}
+            </Show>
+            <form
+              class="row"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const host = trustInput().trim();
+                setBusy(true);
+                api
+                  .trustHost(c(), host)
+                  .then((r) => {
+                    setGit(r);
+                    setTrusted({ host, prints: r.fingerprints });
+                    setTrustInput("");
+                  }, showError)
+                  .finally(() => setBusy(false));
+              }}
+            >
+              <input
+                class="grow"
+                placeholder="Trust a server: git.example.com or host:2222"
+                aria-label="SSH server to trust"
+                autocapitalize="off"
+                spellcheck={false}
+                value={trustInput()}
+                onInput={(e) => setTrustInput(e.currentTarget.value)}
+              />
+              <button class="btn" disabled={busy() || !trustInput().trim()}>
+                Trust
+              </button>
+            </form>
+            <Show when={trusted()}>
+              {(t) => (
+                <div class="notice small">
+                  Trusted {t().host}. Check these match what its admin shows:
+                  <For each={t().prints}>{(p) => <code class="fingerprint">{p}</code>}</For>
+                </div>
+              )}
+            </Show>
+            <Show when={g().knownHosts.length > 0}>
+              <span class="small muted">Trusted: {g().knownHosts.join(", ")}</span>
+            </Show>
+          </section>
+
+          <section>
+            <h3>Self-hosted servers</h3>
+            <p class="small muted">
+              An access token for a GitLab, Gitea, Forgejo or other server over HTTPS. Git keeps it on the server and it
+              isn't shown again.
+            </p>
+            <For each={g().tokens}>
+              {(t) => (
+                <div class="secret-row">
+                  <Icon name="server" size={16} />
+                  <span class="grow">
+                    <b>{t.host}</b> <span class="small muted">as {t.user}</span>
+                  </span>
+                  <button
+                    class="icon-btn small"
+                    aria-label={`Remove the token for ${t.host}`}
+                    onClick={() => confirm(`Remove the token for ${t.host}?`) && void act(() => api.removeGitToken(c(), t.host, t.user))}
+                  >
+                    <Icon name="x" size={15} />
+                  </button>
+                </div>
+              )}
+            </For>
+            <form
+              class="stack"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void act(() => api.addGitToken(c(), tokenHost().trim(), tokenUser().trim(), token().trim())).then(
+                  (ok) => ok && (setTokenHost(""), setTokenUser(""), setToken("")),
+                );
+              }}
+            >
+              <input
+                placeholder="Server, e.g. git.example.com"
+                aria-label="Server"
+                autocapitalize="off"
+                spellcheck={false}
+                value={tokenHost()}
+                onInput={(e) => setTokenHost(e.currentTarget.value)}
+              />
+              <div class="row">
+                <input
+                  class="grow"
+                  placeholder="User name"
+                  aria-label="User name"
+                  autocapitalize="off"
+                  spellcheck={false}
+                  value={tokenUser()}
+                  onInput={(e) => setTokenUser(e.currentTarget.value)}
+                />
+                <input
+                  class="grow"
+                  type="password"
+                  placeholder="Token"
+                  aria-label="Token"
+                  autocomplete="off"
+                  value={token()}
+                  onInput={(e) => setToken(e.currentTarget.value)}
+                />
+              </div>
+              <button class="btn primary" disabled={busy() || !tokenHost().trim() || !tokenUser().trim() || !token().trim()}>
+                Save token
+              </button>
+            </form>
+          </section>
+        </>
+      )}
+    </Show>
+  );
+}
+
+function CopyText(props: { text: string; label?: string }) {
+  const [done, setDone] = createSignal(false);
+  return (
+    <button
+      class="btn small"
+      aria-label={props.label ?? "Copy"}
+      onClick={() =>
+        void navigator.clipboard.writeText(props.text).then(
+          () => (setDone(true), setTimeout(() => setDone(false), 1500)),
+          () => prompt("Copy:", props.text),
+        )
+      }
+    >
+      <Icon name={done() ? "check" : "copy"} size={15} />
+      {props.label ? ` ${done() ? "Copied" : props.label}` : ""}
+    </button>
   );
 }

@@ -13,10 +13,12 @@ import {
   type ToolKind,
 } from "@agentclientprotocol/sdk";
 import type { Checkpoints } from "./checkpoints.ts";
+import type { Captures } from "./captures.ts";
 import type { HarnessDef } from "./config.ts";
 import { Harness, type HarnessEvents } from "./harness.ts";
 import type { History, SessionMeta } from "./history.ts";
 import type {
+  Capture,
   ApprovalPolicy,
   Attachment,
   GatewayEvent,
@@ -71,6 +73,8 @@ class Session {
   title: string | null = null;
   updatedAt: string | null = null;
   approvals: ApprovalPolicy = "ask";
+  /** Its captures folder's name. */
+  captures: string;
   live = true;
   running = false;
   /** While a harness replays a session's history on reopen: we have it already. */
@@ -102,6 +106,7 @@ class Session {
     this.createdAt = meta.createdAt ?? new Date().toISOString();
     this.updatedAt = meta.updatedAt;
     this.approvals = meta.approvals;
+    this.captures = meta.captures ?? randomUUID();
     this.history = history;
     this.loaded = !saved;
     this.live = !saved;
@@ -116,6 +121,7 @@ class Session {
       createdAt: this.createdAt,
       updatedAt: this.updatedAt,
       approvals: this.approvals,
+      captures: this.captures,
     };
   }
 
@@ -146,6 +152,16 @@ class Session {
     const saved = this.history.events(this.sessionId);
     this.events = saved.slice(-MAX_EVENTS);
     this.seq = saved.at(-1)?.seq ?? 0;
+  }
+
+  hasCapture(id: string): boolean {
+    return this.events.some((e) => e.event.kind === "capture" && e.event.capture.id === id);
+  }
+
+  /** Whether nothing was ever asked in this session. */
+  get empty(): boolean {
+    this.load();
+    return !this.events.some((e) => ["prompt", "continued", "capture"].includes(e.event.kind));
   }
 
   /** Text of the agent's most recent message. */
@@ -248,6 +264,8 @@ export class Hub implements HarnessEvents {
   onAttention: (attention: Attention) => void = () => {};
   private readonly history: History;
   private readonly checkpoints: Checkpoints;
+  /** Set once: the agents' browser tools and what they capture. */
+  captures: Captures | null = null;
 
   /** Folders no tool call is ever auto-approved in (the gateway's own config). */
   private readonly protectedDirs: string[];
@@ -329,11 +347,20 @@ export class Hub implements HarnessEvents {
 
   async createSession(harnessId: string, cwd: string, approvals: ApprovalPolicy = "ask"): Promise<SessionSummary> {
     const harness = this.harness(harnessId);
+    const captures = randomUUID();
     const response = await harness.request((agent) =>
-      agent.request(methods.agent.session.new, { cwd, mcpServers: [] }),
+      agent.request(methods.agent.session.new, { cwd, mcpServers: this.mcpServers(captures) }),
     );
     const session = new Session(
-      { sessionId: response.sessionId, harnessId, cwd, title: null, updatedAt: new Date().toISOString(), approvals: checkPolicy(approvals) },
+      {
+        sessionId: response.sessionId,
+        harnessId,
+        cwd,
+        title: null,
+        updatedAt: new Date().toISOString(),
+        approvals: checkPolicy(approvals),
+        captures,
+      },
       this.history,
     );
     session.save(true);
@@ -365,7 +392,11 @@ export class Hub implements HarnessEvents {
       existing.replaying = true;
       try {
         const response = await harness.request((agent) =>
-          agent.request(methods.agent.session.load, { sessionId, cwd: existing.cwd, mcpServers: [] }),
+          agent.request(methods.agent.session.load, {
+            sessionId,
+            cwd: existing.cwd,
+            mcpServers: this.mcpServers(existing.captures),
+          }),
         );
         existing.promptCaps = (await harness.agent()).init.agentCapabilities?.promptCapabilities ?? {};
         existing.configOptions = response?.configOptions ?? [];
@@ -387,7 +418,7 @@ export class Hub implements HarnessEvents {
     this.sessions.set(sessionId, session);
     try {
       const response = await harness.request((agent) =>
-        agent.request(methods.agent.session.load, { sessionId, cwd, mcpServers: [] }),
+        agent.request(methods.agent.session.load, { sessionId, cwd, mcpServers: this.mcpServers(session.captures) }),
       );
       session.promptCaps = (await harness.agent()).init.agentCapabilities?.promptCapabilities ?? {};
       session.configOptions = response?.configOptions ?? [];
@@ -422,6 +453,33 @@ export class Hub implements HarnessEvents {
     return next.summary();
   }
 
+  /**
+   * Close an open session: the agent lets it go (when it supports that) and it moves to history,
+   * where it can be reopened. One where nothing was asked is simply removed.
+   */
+  async closeSession(sessionId: string): Promise<{ deleted: boolean }> {
+    const session = this.session(sessionId);
+    if (session.running) throw new Error("The agent is working in this session. Stop it first.");
+    const harness = this.harness(session.harnessId);
+    if (session.live && harness.isRunning) {
+      const caps = (await harness.agent()).init.agentCapabilities?.sessionCapabilities as { close?: unknown } | undefined;
+      if (caps?.close) {
+        await harness
+          .request((agent) => agent.request(methods.agent.session.close, { sessionId }))
+          .catch((error) => console.error(`[${session.harnessId}] session/close: ${errorMessage(error)}`));
+      }
+    }
+    if (session.empty) {
+      this.deleteSession(sessionId);
+      return { deleted: true };
+    }
+    for (const requestId of [...session.pending.keys()]) this.resolvePermission(sessionId, requestId, null);
+    session.live = false;
+    session.save(true);
+    this.broadcastSessions();
+    return { deleted: false };
+  }
+
   /** Forget a session and its history. The harness may still have its own copy. */
   deleteSession(sessionId: string): void {
     const session = this.session(sessionId);
@@ -429,6 +487,7 @@ export class Hub implements HarnessEvents {
     for (const requestId of [...session.pending.keys()]) this.resolvePermission(sessionId, requestId, null);
     this.sessions.delete(sessionId);
     this.history.delete(sessionId);
+    this.captures?.remove(session.captures);
     this.broadcastSessions();
   }
 
@@ -683,7 +742,28 @@ export class Hub implements HarnessEvents {
     this.broadcastSessions();
   }
 
+  /** A capture appeared in a captures folder: show it in that session's chat. */
+  onCapture(key: string, capture: Capture): void {
+    for (const session of this.sessions.values()) {
+      if (session.captures !== key) continue;
+      session.load();
+      if (session.hasCapture(capture.id)) return;
+      session.push({ kind: "capture", capture });
+      return;
+    }
+  }
+
+  /** The captures folder of a session, for serving its files. */
+  capturesKey(sessionId: string): string {
+    return this.session(sessionId).captures;
+  }
+
   // ---- helpers -------------------------------------------------------------
+
+  private mcpServers(captures: string) {
+    const servers = this.captures?.mcpServers(captures) ?? [];
+    return servers;
+  }
 
   /** Whether the session's approval policy answers this request without asking. */
   private autoApproves(session: Session, request: RequestPermissionRequest): boolean {

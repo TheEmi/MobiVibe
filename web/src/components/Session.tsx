@@ -1,6 +1,17 @@
 import { createEffect, createMemo, createSignal, For, lazy, Match, Show, Switch } from "solid-js";
 import type { SessionConfigOption, SessionConfigSelectOption } from "@agentclientprotocol/sdk";
-import { follow, setApprovals, setConfigOption, setDrawerOpen, setMode, state } from "../lib/store.ts";
+import {
+  connection,
+  follow,
+  openSessionView,
+  setApprovals,
+  setConfigOption,
+  setDrawerOpen,
+  setMode,
+  showError,
+  state,
+} from "../lib/store.ts";
+import { api } from "../lib/api.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 import type { ApprovalPolicy } from "../../../shared/protocol.ts";
 import { basename } from "../lib/util.ts";
@@ -206,6 +217,23 @@ function SettingsMenu(props: { sessionId: string; onClose: () => void }) {
             </select>
           </label>
         )}
+      </Show>
+      <Show when={summary()?.live}>
+        <div class="setting-actions">
+          <button
+            class="btn small"
+            disabled={summary()?.running}
+            title={summary()?.running ? "Stop the agent first" : "Moves it to history, where you can reopen it"}
+            onClick={() =>
+              void api.closeSession(connection(), props.sessionId).then(({ deleted }) => {
+                props.onClose();
+                if (deleted) openSessionView(null);
+              }, showError)
+            }
+          >
+            <Icon name="x" size={15} /> Close session
+          </button>
+        </div>
       </Show>
     </div>
   );

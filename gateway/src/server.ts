@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { createReadStream, existsSync, statSync } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { mkdir, readdir } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -9,6 +9,8 @@ import { homedir } from "node:os";
 import { LOGIN_TERMINAL } from "../../shared/protocol.ts";
 import type { Secrets } from "./secrets.ts";
 import type { Tailscale } from "./tailscale.ts";
+import type { GitAccountsService } from "./git-accounts.ts";
+import type { Captures } from "./captures.ts";
 import type { Config } from "./config.ts";
 import { errorMessage, type Hub, type Subscriber } from "./hub.ts";
 import type { Preview } from "./preview.ts";
@@ -50,9 +52,11 @@ export interface Services {
   voice: Voice | null;
   secrets: Secrets;
   tailscale: Tailscale;
+  gitAccounts: GitAccountsService;
+  captures: Captures;
 }
 
-export function startServer(config: Config, { hub, terminals, push, preview, voice, secrets, tailscale }: Services) {
+export function startServer(config: Config, { hub, terminals, push, preview, voice, secrets, tailscale, gitAccounts, captures }: Services) {
   const tokenOk = (candidate: string | undefined): boolean => {
     if (!candidate) return false;
     const a = Buffer.from(candidate);
@@ -159,6 +163,10 @@ export function startServer(config: Config, { hub, terminals, push, preview, voi
           return sendJson(res, 200, await hub.continueSession(body.sessionId));
         }
 
+        case "POST /api/sessions/close": {
+          const body = (await readJson(req)) as { sessionId: string };
+          return sendJson(res, 200, await hub.closeSession(body.sessionId));
+        }
         case "POST /api/sessions/delete": {
           const body = (await readJson(req)) as { sessionId: string };
           hub.deleteSession(body.sessionId);
@@ -192,6 +200,61 @@ export function startServer(config: Config, { hub, terminals, push, preview, voi
           return sendJson(res, 200, hub.harnessInfo());
         }
 
+        // ---- captures (screenshots and videos the agents took) ----
+        case "GET /api/captures": {
+          const sessionId = url.searchParams.get("sessionId") ?? "";
+          return sendJson(res, 200, captures.list(hub.capturesKey(sessionId)));
+        }
+        case "GET /api/captures/file": {
+          const key = hub.capturesKey(url.searchParams.get("sessionId") ?? "");
+          const path = captures.file(key, url.searchParams.get("name") ?? "");
+          if (!path) return sendJson(res, 404, { error: "No such capture" });
+          const type = path.endsWith(".png") ? "image/png" : path.endsWith(".mp4") ? "video/mp4" : path.endsWith(".webm") ? "video/webm" : "application/json";
+          res.writeHead(200, { "Content-Type": type, "Content-Length": statSync(path).size, "Cache-Control": "private, max-age=86400" });
+          createReadStream(path).pipe(res);
+          return;
+        }
+
+        // ---- git accounts ----
+        case "GET /api/git-accounts":
+          return sendJson(res, 200, await gitAccounts.status());
+        case "POST /api/git-accounts/identity": {
+          const body = (await readJson(req)) as { name?: unknown; email?: unknown };
+          await gitAccounts.setIdentity(String(body.name ?? ""), String(body.email ?? ""));
+          return sendJson(res, 200, await gitAccounts.status());
+        }
+        case "POST /api/git-accounts/github/login": {
+          const body = (await readJson(req)) as { host?: unknown };
+          await gitAccounts.githubLogin(typeof body.host === "string" ? body.host : undefined);
+          return sendJson(res, 200, await gitAccounts.status());
+        }
+        case "POST /api/git-accounts/github/cancel":
+          gitAccounts.cancelGithubLogin();
+          return sendJson(res, 200, await gitAccounts.status());
+        case "POST /api/git-accounts/github/logout": {
+          const body = (await readJson(req)) as { host?: unknown; user?: unknown };
+          await gitAccounts.githubLogout(String(body.host ?? ""), String(body.user ?? ""));
+          return sendJson(res, 200, await gitAccounts.status());
+        }
+        case "POST /api/git-accounts/ssh-key":
+          await gitAccounts.createSshKey();
+          return sendJson(res, 200, await gitAccounts.status());
+        case "POST /api/git-accounts/trust-host": {
+          const body = (await readJson(req)) as { host?: unknown };
+          const fingerprints = await gitAccounts.trustHost(String(body.host ?? ""));
+          return sendJson(res, 200, { ...(await gitAccounts.status()), fingerprints });
+        }
+        case "POST /api/git-accounts/tokens": {
+          const body = (await readJson(req)) as { host?: unknown; user?: unknown; token?: unknown };
+          await gitAccounts.addToken(String(body.host ?? ""), String(body.user ?? ""), String(body.token ?? ""));
+          return sendJson(res, 200, await gitAccounts.status());
+        }
+        case "POST /api/git-accounts/tokens/delete": {
+          const body = (await readJson(req)) as { host?: unknown; user?: unknown };
+          await gitAccounts.removeToken(String(body.host ?? ""), String(body.user ?? ""));
+          return sendJson(res, 200, await gitAccounts.status());
+        }
+
         // ---- tailscale ----
         case "GET /api/tailscale":
           return sendJson(res, 200, await tailscale.status());
@@ -219,6 +282,20 @@ export function startServer(config: Config, { hub, terminals, push, preview, voi
           });
         }
 
+        case "GET /api/preview/shares":
+          if (!preview) return sendJson(res, 404, { error: "Live preview is turned off (previewPort: 0)." });
+          return sendJson(res, 200, preview.listShares());
+        case "POST /api/preview/shares": {
+          if (!preview) return sendJson(res, 404, { error: "Live preview is turned off (previewPort: 0)." });
+          const body = (await readJson(req)) as { port?: unknown; hours?: unknown };
+          return sendJson(res, 200, await preview.share(Number(body.port), Number(body.hours)));
+        }
+        case "POST /api/preview/shares/revoke": {
+          if (!preview) return sendJson(res, 404, { error: "Live preview is turned off (previewPort: 0)." });
+          const body = (await readJson(req)) as { id?: unknown };
+          preview.revokeShare(String(body.id ?? ""));
+          return sendJson(res, 200, preview.listShares());
+        }
         case "POST /api/preview/open": {
           if (!preview) return sendJson(res, 404, { error: "Live preview is turned off (previewPort: 0)." });
           const body = (await readJson(req)) as { port: number };
@@ -227,6 +304,19 @@ export function startServer(config: Config, { hub, terminals, push, preview, voi
 
         case "GET /api/dirs":
           return sendJson(res, 200, await listDirs(url.searchParams.get("path") || config.defaultCwd));
+        case "POST /api/dirs": {
+          // A new folder in the picker: one plain name inside an existing folder.
+          const body = (await readJson(req)) as { parent?: unknown; name?: unknown };
+          const name = String(body.name ?? "").trim();
+          if (!name || name === "." || name === ".." || /[/\\\0]/.test(name) || name.length > 255) {
+            return sendJson(res, 400, { error: "Give the folder a plain name, without slashes" });
+          }
+          const parent = await checkDir(String(body.parent ?? config.defaultCwd));
+          const path = join(parent, name);
+          if (existsSync(path)) return sendJson(res, 409, { error: `${name} already exists` });
+          await mkdir(path);
+          return sendJson(res, 200, await listDirs(path));
+        }
 
         // ---- files and git, inside a session's folder ----
         case "GET /api/files":

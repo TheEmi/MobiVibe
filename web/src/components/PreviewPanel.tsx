@@ -3,7 +3,13 @@ import { api } from "../lib/api.ts";
 import { platformKind } from "../lib/platform.ts";
 import { connection, showError } from "../lib/store.ts";
 import { Icon } from "./Icon.tsx";
-import type { PreviewPort, PreviewPorts } from "../../../shared/protocol.ts";
+import type { PreviewPort, PreviewPorts, PreviewShare } from "../../../shared/protocol.ts";
+
+const SHARE_TIMES = [
+  { label: "1 hour", hours: 1 },
+  { label: "1 day", hours: 24 },
+  { label: "7 days", hours: 24 * 7 },
+];
 
 /** Find the dev servers on the gateway's machine and show one, through the gateway's preview proxy. */
 export function PreviewPanel(props: { sessionId: string; visible: boolean }) {
@@ -13,11 +19,15 @@ export function PreviewPanel(props: { sessionId: string; visible: boolean }) {
   const [manual, setManual] = createSignal("");
   /** Whether the preview address answers: null = not checked yet. */
   const [reachable, setReachable] = createSignal<boolean | null>(null);
+  const [shares, setShares] = createSignal<PreviewShare[]>([]);
+  /** The port the share sheet is open for. */
+  const [sharing, setSharing] = createSignal<number | null>(null);
   let checked = "";
 
   const refresh = async () => {
     try {
       setInfo(await api.previewPorts(connection(), props.sessionId));
+      setShares(await api.previewShares(connection()));
       setError(null);
       void check();
     } catch (e) {
@@ -94,14 +104,29 @@ export function PreviewPanel(props: { sessionId: string; visible: boolean }) {
     }
   };
 
+  const shareUrl = (s: PreviewShare) => origin() + s.path;
+
+  const revoke = async (id: string) => {
+    try {
+      setShares(await api.previewRevoke(connection(), id));
+    } catch (e) {
+      showError(e);
+    }
+  };
+
   const portRow = (p: PreviewPort) => (
-    <button class={["port-row", { mine: p.inSession }]} onClick={() => void open(p.port)}>
-      <span class="port-num">:{p.port}</span>
-      <span class="port-what">
-        <b>{p.command || "unknown"}</b>
-        <span class="small muted">{p.args}</span>
-      </span>
-    </button>
+    <div class={["port-row", { mine: p.inSession }]}>
+      <button class="port-open" onClick={() => void open(p.port)}>
+        <span class="port-num">:{p.port}</span>
+        <span class="port-what">
+          <b>{p.command || "unknown"}</b>
+          <span class="small muted">{p.args}</span>
+        </span>
+      </button>
+      <button class="icon-btn" aria-label={`Share port ${p.port}`} onClick={() => setSharing(p.port)}>
+        <Icon name="share" size={18} />
+      </button>
+    </div>
   );
 
   const reload = () => setFrame((f) => f && { ...f, url: `${origin()}/`, key: Date.now() });
@@ -170,6 +195,28 @@ export function PreviewPanel(props: { sessionId: string; visible: boolean }) {
                       Open
                     </button>
                   </form>
+                  <Show when={shares().length > 0}>
+                    <div class="share-list">
+                      <div class="preview-head">
+                        <span>Share links</span>
+                      </div>
+                      <For each={shares()}>
+                        {(s) => (
+                          <div class="share-row">
+                            <Icon name="link" size={16} />
+                            <span class="grow">
+                              <b class="port-num">:{s.port}</b>{" "}
+                              <span class="small muted">ends {until(s.expiresAt)}</span>
+                            </span>
+                            <CopyButton text={shareUrl(s)} />
+                            <button class="btn small" onClick={() => void revoke(s.id)}>
+                              Turn off
+                            </button>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
                   <p class="small muted preview-hint">Previews open at {previewHost() || `port ${i().previewPort}`}.</p>
                 </>
               )}
@@ -184,6 +231,9 @@ export function PreviewPanel(props: { sessionId: string; visible: boolean }) {
                 <Icon name="chevron-left" size={20} />
               </button>
               <span class="preview-addr">:{f().port}</span>
+              <button class="icon-btn" aria-label="Share" onClick={() => setSharing(f().port)}>
+                <Icon name="share" size={17} />
+              </button>
               <button class="icon-btn" aria-label="Reload" onClick={reload}>
                 <Icon name="refresh" size={17} />
               </button>
@@ -205,6 +255,133 @@ export function PreviewPanel(props: { sessionId: string; visible: boolean }) {
           </div>
         )}
       </Show>
+      <Show when={sharing()}>
+        {(port) => (
+          <ShareSheet
+            port={port()}
+            previewHost={previewHost()}
+            urlOf={shareUrl}
+            onShared={(s) => setShares((list) => [...list, s])}
+            onClose={() => setSharing(null)}
+          />
+        )}
+      </Show>
     </div>
   );
+}
+
+/** Make a link anyone can use to see one port for a while. */
+function ShareSheet(props: {
+  port: number;
+  previewHost: string;
+  urlOf: (s: PreviewShare) => string;
+  onShared: (s: PreviewShare) => void;
+  onClose: () => void;
+}) {
+  const [made, setMade] = createSignal<PreviewShare | null>(null);
+  const [busy, setBusy] = createSignal(false);
+
+  const make = async (hours: number) => {
+    setBusy(true);
+    try {
+      const share = await api.previewShare(connection(), props.port, hours);
+      setMade(share);
+      props.onShared(share);
+    } catch (e) {
+      showError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sendOn = async (url: string) => {
+    try {
+      await navigator.share({ title: `Preview of port ${props.port}`, url });
+    } catch {
+      /* cancelled */
+    }
+  };
+
+  return (
+    <div class="modal-bg" onClick={(e) => e.target === e.currentTarget && props.onClose()}>
+      <div class="modal share-sheet" role="dialog" aria-label={`Share port ${props.port}`}>
+        <header class="modal-head">
+          <h2>Share port {props.port}</h2>
+          <button class="icon-btn" aria-label="Close" onClick={props.onClose}>
+            <Icon name="x" size={20} />
+          </button>
+        </header>
+        <Show
+          when={made()}
+          fallback={
+            <>
+              <p class="small muted">
+                Anyone with the link sees this port, and nothing else of MobiVibe, until the link ends or you turn it off.
+                A dev server can also serve your project's source files, so share it with people you trust.
+              </p>
+              <Show when={props.previewHost.endsWith(".ts.net") || /:\d+$/.test(props.previewHost)}>
+                <div class="notice small">
+                  Previews are at {props.previewHost}: only people who can reach that address can open the link.
+                </div>
+              </Show>
+              <span class="small">Link works for:</span>
+              <div class="row wrap">
+                <For each={SHARE_TIMES}>
+                  {(t) => (
+                    <button class="btn" disabled={busy()} onClick={() => void make(t.hours)}>
+                      {t.label}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </>
+          }
+        >
+          {(s) => (
+            <>
+              <p class="small">Link for port {props.port}, working until {new Date(s().expiresAt).toLocaleString()}:</p>
+              <input class="share-url" readonly value={props.urlOf(s())} onFocus={(e) => e.currentTarget.select()} />
+              <div class="row wrap">
+                <CopyButton text={props.urlOf(s())} label="Copy link" primary />
+                <Show when={typeof navigator.share === "function"}>
+                  <button class="btn" onClick={() => void sendOn(props.urlOf(s()))}>
+                    <Icon name="share" size={16} /> Send…
+                  </button>
+                </Show>
+              </div>
+              <p class="small muted">Turn it off any time under Share links in the Preview tab.</p>
+            </>
+          )}
+        </Show>
+      </div>
+    </div>
+  );
+}
+
+function CopyButton(props: { text: string; label?: string; primary?: boolean }) {
+  const [done, setDone] = createSignal(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(props.text);
+      setDone(true);
+      setTimeout(() => setDone(false), 1500);
+    } catch {
+      prompt("Copy this link:", props.text);
+    }
+  };
+  return (
+    <button class={["btn", { small: !props.label, primary: props.primary }]} aria-label="Copy link" onClick={() => void copy()}>
+      <Icon name={done() ? "check" : "copy"} size={16} />
+      {props.label ? ` ${done() ? "Copied" : props.label}` : ""}
+    </button>
+  );
+}
+
+/** "in 3 h", "in 2 days" */
+function until(iso: string): string {
+  const mins = Math.max(0, Math.round((Date.parse(iso) - Date.now()) / 60_000));
+  if (mins < 60) return `in ${mins} min`;
+  const hours = Math.round(mins / 60);
+  if (hours < 48) return `in ${hours} h`;
+  return `in ${Math.round(hours / 24)} days`;
 }

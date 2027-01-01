@@ -10,7 +10,8 @@ import type {
   ToolCallLocation,
   ToolKind,
 } from "@agentclientprotocol/sdk";
-import type { ChangedFile, GatewayEvent, PermissionOption, SeqEvent } from "../../../shared/protocol.ts";
+import type {
+  Capture, ChangedFile, GatewayEvent, PermissionOption, SeqEvent } from "../../../shared/protocol.ts";
 
 export type Item =
   | { kind: "user"; text: string; attachments: string[] }
@@ -40,6 +41,7 @@ export type Item =
   | { kind: "checkpoint"; before: string; after: string; files: ChangedFile[] }
   | { kind: "rewind"; to: string; from: string; files: ChangedFile[] }
   | { kind: "continued"; fromSessionId: string; title: string | null }
+  | { kind: "capture"; capture: Capture }
   | { kind: "notice"; severity: "info" | "warning" | "error"; text: string }
   | { kind: "stop"; reason: string };
 
@@ -131,6 +133,10 @@ function applyEvent(view: SessionView, event: GatewayEvent): void {
 
     case "continued":
       items.push({ kind: "continued", fromSessionId: event.fromSessionId, title: event.title });
+      return;
+
+    case "capture":
+      items.push({ kind: "capture", capture: event.capture });
       return;
 
     case "update":

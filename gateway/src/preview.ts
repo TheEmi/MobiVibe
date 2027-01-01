@@ -5,13 +5,31 @@
 // origin from the gateway, so the previewed app can't read the MobiVibe token, and it serves the
 // app at its root, so absolute paths (/assets/..., /@vite/client) and dev-server WebSockets (hot
 // reload) work. A one-time code from the authenticated API sets a cookie that picks the port.
+//
+// Share links let someone without MobiVibe see one port until the link expires or is revoked:
+// the link sets a cookie holding the share's secret, checked on every request.
 import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { readdir, readFile, readlink } from "node:fs/promises";
 import { createServer, request, type IncomingMessage, type ServerResponse } from "node:http";
 import { connect, type Socket } from "node:net";
-import type { PreviewPort } from "../../shared/protocol.ts";
+import type { PreviewPort, PreviewShare } from "../../shared/protocol.ts";
 
 const COOKIE = "mobivibe_preview";
+const SHARE_COOKIE = "mobivibe_share";
+/** The longest a share link may last. */
+const MAX_SHARE_HOURS = 30 * 24;
+
+interface Share {
+  id: string;
+  /** The secret in the link and the cookie. */
+  token: string;
+  port: number;
+  host: string;
+  createdAt: number;
+  expiresAt: number;
+}
 /** How long a one-time link works. */
 const CODE_TTL = 60_000;
 /** How long a preview login lasts. */
@@ -29,10 +47,22 @@ export class Preview {
   private readonly visits = new Map<string, Target>();
   /** Ports never proxied: the gateway's own. */
   private readonly blocked: Set<number>;
+  private readonly sharesPath: string;
+  private shares: Share[] = [];
+  /** Open WebSockets of share visitors, closed when their share is revoked. */
+  private readonly shareSockets = new Map<string, Set<Socket>>();
 
-  constructor(host: string, port: number, gatewayPort: number) {
+  constructor(host: string, port: number, gatewayPort: number, configDir: string) {
     this.port = port;
     this.blocked = new Set([port, gatewayPort]);
+    this.sharesPath = join(configDir, "preview-shares.json");
+    if (existsSync(this.sharesPath)) {
+      try {
+        this.shares = JSON.parse(readFileSync(this.sharesPath, "utf8")) as Share[];
+      } catch (error) {
+        console.error(`preview-shares.json is unreadable: ${(error as Error).message}`);
+      }
+    }
     const server = createServer((req, res) => this.handle(req, res));
     server.on("upgrade", (req, socket, head) => this.upgrade(req, socket as Socket, head));
     server.on("error", (error) => console.error(`preview proxy on port ${port}: ${error.message}`));
@@ -41,15 +71,42 @@ export class Preview {
 
   /** A one-time path that logs a browser in to the preview of `port`. */
   async link(port: number): Promise<string> {
-    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Not a port number");
-    if (this.blocked.has(port)) throw new Error("That's MobiVibe's own port");
-    const host = await reachableHost(port);
-    if (!host) throw new Error(`Nothing is listening on port ${port}`);
+    const host = await this.target(port);
     const now = Date.now();
     for (const [code, t] of this.codes) if (t.expires < now) this.codes.delete(code);
     const code = randomBytes(18).toString("base64url");
     this.codes.set(code, { port, host, expires: now + CODE_TTL });
     return `/__mobivibe/enter?code=${code}`;
+  }
+
+  /** A link anyone can use to see `port` for `hours`. */
+  async share(port: number, hours: number): Promise<PreviewShare> {
+    const host = await this.target(port);
+    if (!Number.isFinite(hours) || hours <= 0) throw new Error("Pick how long the link lasts");
+    const now = Date.now();
+    const share: Share = {
+      id: randomBytes(6).toString("hex"),
+      token: randomBytes(24).toString("base64url"),
+      port,
+      host,
+      createdAt: now,
+      expiresAt: now + Math.min(hours, MAX_SHARE_HOURS) * 3600_000,
+    };
+    this.shares.push(share);
+    this.saveShares();
+    return view(share);
+  }
+
+  listShares(): PreviewShare[] {
+    this.pruneShares();
+    return this.shares.map(view);
+  }
+
+  revokeShare(id: string): void {
+    this.shares = this.shares.filter((s) => s.id !== id);
+    this.saveShares();
+    for (const socket of this.shareSockets.get(id) ?? []) socket.destroy();
+    this.shareSockets.delete(id);
   }
 
   /** Local servers, those started inside `cwd` first. */
@@ -61,11 +118,43 @@ export class Preview {
       .sort((a, b) => Number(b.inSession) - Number(a.inSession) || a.port - b.port);
   }
 
-  private visit(req: IncomingMessage): Target | null {
+  /** Check a port can be previewed; the loopback address it listens on. */
+  private async target(port: number): Promise<string> {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Not a port number");
+    if (this.blocked.has(port)) throw new Error("That's MobiVibe's own port");
+    const host = await reachableHost(port);
+    if (!host) throw new Error(`Nothing is listening on port ${port}`);
+    return host;
+  }
+
+  /** What a request may see: its own preview login, or else a share it was given. */
+  private visit(req: IncomingMessage): (Target & { shareId?: string }) | null {
     const id = cookie(req.headers.cookie, COOKIE);
     const target = id ? this.visits.get(id) : undefined;
-    if (!target || target.expires < Date.now()) return null;
-    return target;
+    if (target && target.expires >= Date.now()) return target;
+    const share = this.findShare(cookie(req.headers.cookie, SHARE_COOKIE));
+    return share ? { port: share.port, host: share.host, expires: share.expiresAt, shareId: share.id } : null;
+  }
+
+  private findShare(token: string | null): Share | null {
+    if (!token) return null;
+    const share = this.shares.find((s) => s.token === token);
+    return share && share.expiresAt >= Date.now() ? share : null;
+  }
+
+  private pruneShares(): void {
+    const now = Date.now();
+    const kept = this.shares.filter((s) => s.expiresAt >= now);
+    if (kept.length !== this.shares.length) {
+      this.shares = kept;
+      this.saveShares();
+    }
+  }
+
+  private saveShares(): void {
+    const tmp = `${this.sharesPath}.tmp`;
+    writeFileSync(tmp, JSON.stringify(this.shares, null, 2) + "\n", { mode: 0o600 });
+    renameSync(tmp, this.sharesPath);
   }
 
   handle(req: IncomingMessage, res: ServerResponse): void {
@@ -73,6 +162,23 @@ export class Preview {
     if (url.pathname === "/__mobivibe/ping") {
       // The client checks that previews are reachable at this address before framing one.
       res.writeHead(204, { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" });
+      res.end();
+      return;
+    }
+    if (url.pathname.startsWith("/__mobivibe/share/")) {
+      const share = this.findShare(url.pathname.slice("/__mobivibe/share/".length));
+      if (!share) return page(res, 403, "This share link has expired or was turned off.");
+      const secure = req.headers["x-forwarded-proto"] === "https" || (req.socket as { encrypted?: boolean }).encrypted;
+      const maxAge = Math.floor((share.expiresAt - Date.now()) / 1000);
+      res.writeHead(302, {
+        Location: "/",
+        // A share visitor never has MobiVibe's own preview login: drop one that might be stale.
+        "Set-Cookie": [
+          `${SHARE_COOKIE}=${share.token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? "; Secure" : ""}`,
+        ],
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+      });
       res.end();
       return;
     }
@@ -127,6 +233,12 @@ export class Preview {
     if (!target) {
       socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
       return;
+    }
+    if (target.shareId) {
+      const sockets = this.shareSockets.get(target.shareId) ?? new Set<Socket>();
+      sockets.add(socket);
+      this.shareSockets.set(target.shareId, sockets);
+      socket.once("close", () => sockets.delete(socket));
     }
     const upstream = connect(target.port, target.host, () => {
       const headers = forwardHeaders(req, target);
@@ -278,4 +390,14 @@ function localOrAny(hex: string): boolean {
 
 function shortArg(arg: string): string {
   return arg.includes("/") ? arg.split("/").pop()! : arg;
+}
+
+function view(share: Share): PreviewShare {
+  return {
+    id: share.id,
+    port: share.port,
+    path: `/__mobivibe/share/${share.token}`,
+    createdAt: new Date(share.createdAt).toISOString(),
+    expiresAt: new Date(share.expiresAt).toISOString(),
+  };
 }

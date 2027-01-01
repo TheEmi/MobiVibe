@@ -1,6 +1,7 @@
 import type {
   CreateSessionBody,
   DirListing,
+  Capture,
   FileContent,
   FileListing,
   GitResult,
@@ -9,9 +10,11 @@ import type {
   OpenSessionBody,
   PreviewLink,
   PreviewPorts,
+  PreviewShare,
   SecretInfo,
   SessionSummary,
   TailscaleStatus,
+  GitAccounts,
 } from "../../../shared/protocol.ts";
 
 /** Where the gateway is and how to authenticate. */
@@ -86,15 +89,44 @@ export const api = {
   createSession: (c: Connection, body: CreateSessionBody) => call<SessionSummary>(c, "/api/sessions", body),
   openSession: (c: Connection, body: OpenSessionBody) => call<SessionSummary>(c, "/api/sessions/open", body),
   continueSession: (c: Connection, sessionId: string) => call<SessionSummary>(c, "/api/sessions/continue", { sessionId }),
+  closeSession: (c: Connection, sessionId: string) =>
+    call<{ deleted: boolean }>(c, "/api/sessions/close", { sessionId }),
+  captures: (c: Connection, sessionId: string) => call<Capture[]>(c, `/api/captures?${query({ sessionId })}`),
+  /** A capture's file as a blob URL (media elements can't send the token). Revoke it when done. */
+  captureFile: async (c: Connection, sessionId: string, name: string): Promise<string> => {
+    const response = await fetch(`${c.baseUrl.replace(/\/$/, "")}/api/captures/file?${query({ sessionId, name })}`, {
+      headers: { Authorization: `Bearer ${c.token}` },
+    });
+    if (!response.ok) throw new ApiError(response.status, `HTTP ${response.status}`);
+    return URL.createObjectURL(await response.blob());
+  },
+  makeDir: (c: Connection, parent: string, name: string) => call<DirListing>(c, "/api/dirs", { parent, name }),
   deleteSession: (c: Connection, sessionId: string) => call<{ ok: boolean }>(c, "/api/sessions/delete", { sessionId }),
   checkpointDiff: (c: Connection, sessionId: string, from: string, to: string, path: string) =>
     call<{ diff: string }>(c, `/api/checkpoint/diff?${query({ sessionId, from, to, path })}`),
   previewPorts: (c: Connection, sessionId: string) => call<PreviewPorts>(c, `/api/preview/ports?${query({ sessionId })}`),
   previewOpen: (c: Connection, port: number) => call<PreviewLink>(c, "/api/preview/open", { port }),
+  previewShares: (c: Connection) => call<PreviewShare[]>(c, "/api/preview/shares"),
+  previewShare: (c: Connection, port: number, hours: number) =>
+    call<PreviewShare>(c, "/api/preview/shares", { port, hours }),
+  previewRevoke: (c: Connection, id: string) => call<PreviewShare[]>(c, "/api/preview/shares/revoke", { id }),
   secrets: (c: Connection) => call<SecretInfo[]>(c, "/api/secrets"),
   setSecret: (c: Connection, name: string, value: string) => call<SecretInfo[]>(c, "/api/secrets", { name, value }),
   deleteSecret: (c: Connection, name: string) => call<SecretInfo[]>(c, "/api/secrets/delete", { name }),
   restartHarness: (c: Connection, harnessId: string) => call<HarnessInfo[]>(c, "/api/harnesses/restart", { harnessId }),
+  gitAccounts: (c: Connection) => call<GitAccounts>(c, "/api/git-accounts"),
+  gitIdentity: (c: Connection, name: string, email: string) => call<GitAccounts>(c, "/api/git-accounts/identity", { name, email }),
+  githubLogin: (c: Connection, host?: string) => call<GitAccounts>(c, "/api/git-accounts/github/login", { host }),
+  githubCancel: (c: Connection) => call<GitAccounts>(c, "/api/git-accounts/github/cancel", {}),
+  githubLogout: (c: Connection, host: string, user: string) =>
+    call<GitAccounts>(c, "/api/git-accounts/github/logout", { host, user }),
+  createSshKey: (c: Connection) => call<GitAccounts>(c, "/api/git-accounts/ssh-key", {}),
+  trustHost: (c: Connection, host: string) =>
+    call<GitAccounts & { fingerprints: string[] }>(c, "/api/git-accounts/trust-host", { host }),
+  addGitToken: (c: Connection, host: string, user: string, token: string) =>
+    call<GitAccounts>(c, "/api/git-accounts/tokens", { host, user, token }),
+  removeGitToken: (c: Connection, host: string, user: string) =>
+    call<GitAccounts>(c, "/api/git-accounts/tokens/delete", { host, user }),
   tailscale: (c: Connection) => call<TailscaleStatus>(c, "/api/tailscale"),
   tailscaleUp: (c: Connection, authKey?: string) => call<TailscaleStatus>(c, "/api/tailscale/up", { authKey }),
   tailscaleLogout: (c: Connection) => call<TailscaleStatus>(c, "/api/tailscale/logout", {}),

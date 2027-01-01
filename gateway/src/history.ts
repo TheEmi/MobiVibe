@@ -14,6 +14,8 @@ export interface SessionMeta {
   createdAt: string;
   updatedAt: string | null;
   approvals: ApprovalPolicy;
+  /** The session's captures folder (screenshots and videos), under the config folder's captures/. */
+  captures?: string;
 }
 
 /**

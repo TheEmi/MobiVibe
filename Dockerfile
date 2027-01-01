@@ -41,6 +41,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential python3 python3-venv python3-pip pkg-config \
       ripgrep fd-find jq less nano vim-tiny tmux procps psmisc lsof iproute2 iputils-ping \
       dnsutils unzip zip xz-utils sudo locales tzdata \
+      # the agents' browser tools: screenshots and videos of the apps they build
+      chromium ffmpeg fonts-liberation fonts-noto-color-emoji \
  && ln -s /usr/bin/fdfind /usr/local/bin/fd \
  && sed -i 's/^# *en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen && locale-gen \
  # GitHub CLI, for `gh auth login` and pull requests from the agents

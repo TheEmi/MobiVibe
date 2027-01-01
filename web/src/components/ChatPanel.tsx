@@ -8,6 +8,7 @@ import { Markdown } from "./Markdown.tsx";
 import { PermissionCard } from "./PermissionCard.tsx";
 import { ToolCard } from "./ToolCard.tsx";
 import { CheckpointCard, ContinuedCard, RewindCard } from "./TurnCards.tsx";
+import { CaptureCard } from "./CaptureCard.tsx";
 import { Icon } from "./Icon.tsx";
 
 /** Touch devices: Enter inserts a newline and the send button sends. */
@@ -250,6 +251,9 @@ export function ChatPanel(props: { sessionId: string }) {
                     {(it) => <RewindCard sessionId={props.sessionId} item={it()} />}
                   </Match>
                   <Match when={item.kind === "continued" ? item : null}>{(it) => <ContinuedCard item={it()} />}</Match>
+                  <Match when={item.kind === "capture" ? item : null}>
+                    {(it) => <CaptureCard sessionId={props.sessionId} capture={it().capture} />}
+                  </Match>
                 </Switch>
               )}
             </For>

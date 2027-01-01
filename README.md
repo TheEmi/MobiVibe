@@ -123,7 +123,9 @@ repository under `~/.config/mobivibe/checkpoints/`: your own repository, index a
 are never touched, folders without git work too, and `.gitignore` files apply. The home folder
 itself isn't checkpointed (too big).
 
-**Settings** (sidebar → Settings):
+**Settings** (sidebar → Settings), in three tabs:
+
+*Agents*
 - *Agent keys*: API keys and tokens (`ANTHROPIC_API_KEY`, `GH_TOKEN`, ...) for the agents and
   terminals, stored in `~/.config/mobivibe/secrets.json` (readable only by the gateway's user)
   and never sent back to the app. Idle agents restart to pick them up; agents with open
@@ -133,6 +135,20 @@ itself isn't checkpointed (too big).
   back the address the browser ended on (the provider sends it to the server's `localhost`,
   which your phone can't reach: pasting it finishes the login).
 
+*Git*, all kept where git itself looks in the gateway user's home, so every agent and
+terminal uses it:
+- *Commit as*: `user.name` and `user.email` for the agents' commits.
+- *GitHub*: signs in with the GitHub CLI's device flow (a code to enter on github.com, or a
+  GitHub Enterprise server), then `gh auth setup-git`, so agents can clone private
+  repositories, push and open pull requests over HTTPS. Several accounts are fine.
+- *SSH key*: makes an ed25519 key on the server and shows its public half to add to GitHub,
+  GitLab, Gitea or Forgejo. *Trust a server* adds a server's host key to `known_hosts` (showing
+  its fingerprints to check), so a first clone over SSH doesn't stop at a question no one can
+  answer.
+- *Self-hosted servers*: an HTTPS access token per server, saved with git's `store`
+  credential helper (`~/.git-credentials`) and never sent back to the app.
+
+*Network*
 - *Tailscale*: signs the server in to your tailnet (a sign-in link, or an auth key) and serves
   MobiVibe on `https://<name>.<tailnet>.ts.net` and previews on port 8788 there, with
   `tailscale serve`. It uses the machine's tailscaled if it has one (MobiVibe's user must be its
@@ -157,6 +173,29 @@ through the gateway's preview proxy on port 8788 (`previewPort`), a separate ori
 previewed app can't see your MobiVibe token, and dev-server hot reload works. A one-time link
 from the gateway logs your browser in. In a browser the preview opens in the tab; the desktop
 app opens it in its own window, the Android app in your browser.
+
+**Share** (on a server, or on the open preview) makes a link for someone without MobiVibe: it
+shows that one port, and nothing else, for an hour, a day or a week, and survives gateway
+restarts. Active links are listed in the Preview tab, where *Turn off* cuts them off at once,
+open connections included. The dev server itself is what they see, so share with people you
+trust: a dev server may also serve your project's source files. The link only works where the
+preview address is reachable: on a domain, anyone; on Tailscale, people in your tailnet.
+
+### Screenshots, videos and app tests
+
+Every session gives its agent two browser tools (an MCP server the gateway passes to the
+harness, `gateway/src/browser-mcp.ts`): `browser_screenshot` and `browser_record`. The agent
+opens the app it's building in a headless Chromium on the server (`http://localhost:<port>`),
+runs steps (click, type, press, scroll, wait, and `expect` checks that fail the run), and gets
+the screenshot back, with each step's result, console errors and failed requests, so it can see
+and fix what it built. `browser_record` saves an MP4 of the run, paced to be watchable.
+
+Each capture shows up in the chat as a card: the screenshot or video, *Passed* or *Failed*, the
+failing step, and the steps and console errors. Captures are kept in
+`~/.config/mobivibe/captures/` and deleted with their session. Ask for it in your own words:
+"check the sign-up form works on a phone and record it". The tools need Chromium and ffmpeg on
+the server (the Docker image has both); `MOBIVIBE_CHROMIUM` picks a browser, `0` turns the tools
+off.
 
 ### Dictation
 

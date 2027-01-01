@@ -32,6 +32,17 @@ export function Sidebar(props: { onNew: () => void; onSettings: () => void }) {
     }
   };
 
+  /** Close an open session: to history, or gone if nothing was asked in it. */
+  const close = async (s: SessionSummary) => {
+    if (s.running) return showError("The agent is working in this session. Stop it first.");
+    try {
+      const { deleted } = await api.closeSession(connection(), s.sessionId);
+      if (deleted && activeSession() === s.sessionId) openSessionView(null);
+    } catch (error) {
+      showError(error);
+    }
+  };
+
   const row = (s: SessionSummary) => (
     <div class={["session-row", { active: activeSession() === s.sessionId }]}>
       <button class={["session", { closed: !s.live }]} onClick={() => openSessionView(s.sessionId)}>
@@ -49,9 +60,21 @@ export function Sidebar(props: { onNew: () => void; onSettings: () => void }) {
           <Show when={s.updatedAt}>{(at) => <> · {ago(at())}</>}</Show>
         </div>
       </button>
-      <Show when={!s.live}>
-        <button class="icon-btn small session-delete" aria-label={`Delete ${s.title || basename(s.cwd)}`} onClick={() => void remove(s)}>
-          <Icon name="x" size={15} />
+      <Show
+        when={!s.live}
+        fallback={
+          <button
+            class="icon-btn small session-delete"
+            aria-label={`Close ${s.title || basename(s.cwd)}`}
+            title="Close (you can reopen it from history)"
+            onClick={() => void close(s)}
+          >
+            <Icon name="x" size={15} />
+          </button>
+        }
+      >
+        <button class="icon-btn small session-delete" aria-label={`Delete ${s.title || basename(s.cwd)}`} title="Delete from history" onClick={() => void remove(s)}>
+          <Icon name="trash" size={15} />
         </button>
       </Show>
     </div>

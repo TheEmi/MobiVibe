@@ -90,8 +90,24 @@ export type GatewayEvent =
   | { kind: "continued"; fromSessionId: string; title: string | null }
   /** Files were put back as they were at checkpoint `to`. `from` is a snapshot of what they were, to undo the rewind. */
   | { kind: "rewind"; to: string; from: string; files: ChangedFile[]; at: number }
+  /** The agent took a screenshot or recorded a video of an app (its browser tools). */
+  | { kind: "capture"; capture: Capture }
   /** Something went wrong (harness exited, prompt failed, ...). */
   | { kind: "error"; message: string; at: number };
+
+/** A screenshot or video an agent took with its browser tools, with the steps it ran. */
+export interface Capture {
+  id: string;
+  kind: "screenshot" | "video";
+  title: string;
+  url: string;
+  /** File names: the video or screenshot first, then any more screenshots. */
+  files: string[];
+  steps: { step: string; ok: boolean; note?: string }[];
+  passed: boolean;
+  consoleErrors: string[];
+  at: string;
+}
 
 export interface SeqEvent {
   seq: number;
@@ -131,6 +147,38 @@ export interface SecretInfo {
   /** The last characters of long values, to tell keys apart. */
   hint: string | null;
   updatedAt: string;
+}
+
+/** A share link: anyone with it sees one preview port until it expires or is revoked. */
+export interface PreviewShare {
+  id: string;
+  port: number;
+  /** Path on the preview address: /__mobivibe/share/<secret>. */
+  path: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+/** A GitHub device sign-in in progress: enter `code` at `url`. */
+export interface GitHubLogin {
+  host: string;
+  code: string;
+  url: string;
+}
+
+/** Git setup on the gateway's machine, as the settings show it. Tokens are never sent back. */
+export interface GitAccounts {
+  name: string;
+  email: string;
+  /** Whether the GitHub CLI is installed. */
+  gh: boolean;
+  github: { host: string; user: string; ok: boolean; active: boolean }[];
+  githubLogin: GitHubLogin | null;
+  /** The agents' public SSH key, to add to a git server. */
+  sshKey: string | null;
+  knownHosts: string[];
+  /** HTTPS tokens saved for self-hosted servers. */
+  tokens: { host: string; user: string }[];
 }
 
 /** Tailscale on the gateway's machine, as the settings show it. */

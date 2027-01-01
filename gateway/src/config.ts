@@ -132,6 +132,22 @@ export function setAgentEnv(source: () => Record<string, string>): void {
 }
 
 /** Whether `command` can be run: an executable path, or a name found on PATH. */
+/** The full path of a command on PATH, or null. */
+export function which(command: string): string | null {
+  const candidates = command.includes("/")
+    ? [command]
+    : (process.env.PATH ?? "").split(delimiter).filter(Boolean).map((dir) => join(dir, command));
+  for (const path of candidates) {
+    try {
+      accessSync(path, constants.X_OK);
+      return path;
+    } catch {
+      // next
+    }
+  }
+  return null;
+}
+
 export function commandExists(command: string): boolean {
   const candidates = command.includes("/")
     ? [command]
