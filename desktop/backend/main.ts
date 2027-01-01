@@ -54,6 +54,15 @@ export function onNotificationClick(_id: string, app: TinyApp) {
   bringUp(app); // the page opens the session; see onNotificationOpen in platform.ts
 }
 
+/**
+ * Links that open a window: live previews get an app window, where the preview's login cookie is
+ * first-party; anything else (links in the agent's replies) goes to the browser.
+ */
+export function onWindowOpen(info: { kind: string; url?: string }) {
+  if (info.kind !== "policy") return;
+  return info.url?.includes("/__mobivibe/enter?") ? "window" : "external";
+}
+
 export function onSecondLaunch(_info: unknown, app: TinyApp) {
   bringUp(app);
 }

@@ -13,6 +13,7 @@ export function PermissionCard(props: { sessionId: string; item: PermissionItem 
   });
 
   return (
+    <Show when={!props.item.auto} fallback={<div class="auto-approved">✓ Auto-approved · {props.item.title}</div>}>
     <div class={["perm", { waiting: props.item.answer === undefined }]}>
       <div class="perm-q">
         <span class="perm-label">Permission</span>
@@ -35,5 +36,6 @@ export function PermissionCard(props: { sessionId: string; item: PermissionItem 
         {(text) => <div class="perm-answer">→ {text()}</div>}
       </Show>
     </div>
+    </Show>
   );
 }

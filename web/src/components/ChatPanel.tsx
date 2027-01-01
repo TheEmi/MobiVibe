@@ -1,11 +1,13 @@
-import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import { api } from "../lib/api.ts";
-import { cancelTurn, connection, sendPrompt, showError, state } from "../lib/store.ts";
+import { dictationSupported, startDictation, type Dictation } from "../lib/dictation.ts";
+import { cancelTurn, connection, openSessionView, sendPrompt, showError, state } from "../lib/store.ts";
 import { fileToBase64, formatBytes } from "../lib/util.ts";
 import type { Attachment } from "../../../shared/protocol.ts";
 import { Markdown } from "./Markdown.tsx";
 import { PermissionCard } from "./PermissionCard.tsx";
 import { ToolCard } from "./ToolCard.tsx";
+import { CheckpointCard, ContinuedCard, RewindCard } from "./TurnCards.tsx";
 
 /** Touch devices: Enter inserts a newline and the send button sends. */
 const coarsePointer = window.matchMedia("(pointer: coarse)").matches;
@@ -109,6 +111,8 @@ export function ChatPanel(props: { sessionId: string }) {
     }
   };
 
+  const canReopen = () => state.harnesses.find((h) => h.id === summary()?.harnessId)?.canLoad ?? false;
+
   const reopen = async () => {
     const s = summary();
     if (!s) return;
@@ -116,10 +120,81 @@ export function ChatPanel(props: { sessionId: string }) {
     try {
       await api.openSession(connection(), { harnessId: s.harnessId, sessionId: s.sessionId, cwd: s.cwd });
     } catch (error) {
+      showError(`${error instanceof Error ? error.message : String(error)}. You can continue in a new session instead.`);
+    } finally {
+      setReopening(false);
+    }
+  };
+
+  /** A new session in the same folder that gets this conversation as context. */
+  const continueHere = async () => {
+    setReopening(true);
+    try {
+      const next = await api.continueSession(connection(), props.sessionId);
+      openSessionView(next.sessionId);
+    } catch (error) {
       showError(error);
     } finally {
       setReopening(false);
     }
+  };
+
+  // ---- dictation -------------------------------------------------------
+  type VoiceState = { status: "starting" | "downloading" | "loading" | "listening" | "finishing"; progress?: number };
+  const [voice, setVoice] = createSignal<VoiceState | null>(null);
+  let dictation: Dictation | null = null;
+
+  const setText = (text: string) => {
+    setDraft(text);
+    if (input) {
+      input.style.height = "auto";
+      input.style.height = `${Math.min(input.scrollHeight, 220)}px`;
+    }
+  };
+
+  const startVoice = async () => {
+    // Dictated text goes after what's typed already.
+    const typed = draft();
+    const base = typed && !/\s$/.test(typed) ? `${typed} ` : typed;
+    const done = () => {
+      dictation = null;
+      setVoice(null);
+    };
+    setVoice({ status: "starting" });
+    try {
+      dictation = await startDictation({
+        onStatus: (status, progress) => setVoice((v) => (v?.status === "finishing" ? v : { status, progress })),
+        onText: (text, partial) => setText(base + [text, partial].filter(Boolean).join(" ")),
+        onDone: (text) => {
+          setText(base + text);
+          done();
+          input?.focus();
+        },
+        onError: (message) => {
+          showError(message);
+          done();
+        },
+      });
+    } catch (error) {
+      const name = (error as { name?: string }).name;
+      showError(name === "NotAllowedError" ? "Microphone access was denied." : error);
+      done();
+    }
+  };
+  const stopVoice = () => {
+    if (!dictation) return;
+    dictation.stop();
+    setVoice({ status: "finishing" });
+  };
+  onCleanup(() => dictation?.cancel());
+
+  const voiceLabel = () => {
+    const v = voice();
+    if (!v) return "";
+    if (v.status === "downloading") return `Getting the speech model ready (first time only) · ${Math.round((v.progress ?? 0) * 100)}%`;
+    if (v.status === "loading" || v.status === "starting") return "Starting the microphone…";
+    if (v.status === "finishing") return "Finishing…";
+    return "Listening… tap ■ when you're done";
   };
 
   return (
@@ -167,6 +242,13 @@ export function ChatPanel(props: { sessionId: string }) {
                   <Match when={item.kind === "stop" ? item : null}>
                     {(it) => <div class="stop">{it().reason}</div>}
                   </Match>
+                  <Match when={item.kind === "checkpoint" ? item : null}>
+                    {(it) => <CheckpointCard sessionId={props.sessionId} item={it()} />}
+                  </Match>
+                  <Match when={item.kind === "rewind" ? item : null}>
+                    {(it) => <RewindCard sessionId={props.sessionId} item={it()} />}
+                  </Match>
+                  <Match when={item.kind === "continued" ? item : null}>{(it) => <ContinuedCard item={it()} />}</Match>
                 </Switch>
               )}
             </For>
@@ -194,10 +276,17 @@ export function ChatPanel(props: { sessionId: string }) {
         when={summary()?.live ?? true}
         fallback={
           <div class="composer closed">
-            <span>This session is closed.</span>
-            <button class="btn" disabled={reopening()} onClick={reopen}>
-              {reopening() ? "Reopening…" : "Reopen"}
-            </button>
+            <span>{canReopen() ? "This session is closed." : "This session is closed, and its harness can't reopen it."}</span>
+            <div class="closed-actions">
+              <Show when={canReopen()}>
+                <button class="btn primary" disabled={reopening()} onClick={reopen}>
+                  {reopening() ? "Working…" : "Reopen"}
+                </button>
+              </Show>
+              <button class="btn" disabled={reopening()} onClick={continueHere} title="A new session in this folder that gets this conversation as context">
+                Continue in a new session
+              </button>
+            </div>
           </div>
         }
       >
@@ -228,6 +317,12 @@ export function ChatPanel(props: { sessionId: string }) {
                   </div>
                 )}
               </For>
+            </div>
+          </Show>
+          <Show when={voice()}>
+            <div class="voice-status" role="status">
+              <span class={["mic-dot", { live: voice()?.status === "listening" }]} />
+              {voiceLabel()}
             </div>
           </Show>
           <div class="composer-row">
@@ -262,12 +357,28 @@ export function ChatPanel(props: { sessionId: string }) {
                 }
               }}
               onKeyDown={(e) => {
+                if (e.key === "Escape" && dictation) {
+                  dictation.cancel();
+                  dictation = null;
+                  setVoice(null);
+                  return;
+                }
                 if (e.key === "Enter" && !e.shiftKey && !coarsePointer && !e.isComposing) {
                   e.preventDefault();
                   void submit();
                 }
               }}
             />
+            <Show when={dictationSupported()}>
+              <button
+                class={["icon-btn", "mic", { on: voice() !== null }]}
+                aria-label={voice() ? "Stop dictating" : "Dictate"}
+                disabled={voice()?.status === "finishing"}
+                onClick={() => (voice() ? stopVoice() : void startVoice())}
+              >
+                {voice() ? "■" : "🎤"}
+              </button>
+            </Show>
             <Show
               when={summary()?.running}
               fallback={

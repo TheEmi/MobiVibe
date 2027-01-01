@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "sync": "npm run build -w web && cap sync",
+    "sync": "cd ../web && npm run build && cd ../mobile && cap sync",
     "open:android": "cap open android",
     "build:android": "npm run sync && cd android && ./gradlew assembleDebug",
     "run:android": "npm run sync && cap run android"

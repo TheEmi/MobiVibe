@@ -51,6 +51,12 @@ This serves the gateway over HTTPS at `https://<machine>.<tailnet>.ts.net` to yo
 only. Open that address on your phone, sign in with the token, and use **Add to Home Screen** to
 install it as an app.
 
+For live previews (below), serve the preview port too:
+
+```bash
+tailscale serve --bg --https=8788 http://127.0.0.1:8788
+```
+
 > **Security:** whoever holds the token can run any command on the server as your user,
 > because the agents can. Keep the gateway behind Tailscale or WireGuard, don't put it on the
 > public internet, and consider running it as a separate user or in a container.
@@ -102,6 +108,47 @@ Notifications arrive while Android keeps the app running in the background. Noti
 with the app fully closed would need Firebase Cloud Messaging, which isn't set up.
 iOS needs a Mac with Xcode: `npx cap add ios` in `mobile/`.
 
+### History, checkpoints and approvals
+
+Every session is saved in `~/.config/mobivibe/sessions/`, so conversations survive gateway
+restarts. The session list shows open sessions and your **History**, with search. Open any old
+conversation to read it; **Reopen** continues it if the harness can reload it (omp can), and
+**Continue in a new session** starts a fresh one in the same folder that gets the old
+transcript as context.
+
+Before and after every turn the gateway snapshots the session folder. The turn then shows a
+card listing the files it changed: tap one for its diff, or **Undo turn** to put the folder
+back as it was before. Undoing can itself be undone. Snapshots live in a separate git
+repository under `~/.config/mobivibe/checkpoints/`: your own repository, index and branches
+are never touched, folders without git work too, and `.gitignore` files apply. The home folder
+itself isn't checkpointed (too big).
+
+**Approvals** (in a session's ⚙ menu, or when starting one): *Ask me every time*, *Allow
+reading and editing files in this folder*, or *Allow everything*. The middle one approves
+reads, searches, edits and moves only when every file involved is inside the session folder,
+symlinks followed. It still asks for commands, deletes, web fetches, and files that run code
+later or hold credentials (`.git/`, `.envrc`, `.husky/`, shell startup files, `.ssh/`, ...).
+Auto-approved requests still show in the transcript.
+
+Approvals are a guardrail, not a sandbox: agents run as your user. For real isolation, run
+the agents in a VM or container (see below).
+
+### Live preview
+
+The **Preview** tab lists servers listening on the gateway's machine, those started in the
+session's folder first, and shows one: the app the agent is building, on your phone. It goes
+through the gateway's preview proxy on port 8788 (`previewPort`), a separate origin, so the
+previewed app can't see your MobiVibe token, and dev-server hot reload works. A one-time link
+from the gateway logs your browser in. In a browser the preview opens in the tab; the desktop
+app opens it in its own window, the Android app in your browser.
+
+### Dictation
+
+The 🎤 button dictates a prompt with [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR)
+(Apache-2.0), which runs in the gateway: devices stream audio and get text back as you speak.
+The first use downloads the engine and the English model (~35 MB, checked against pinned
+SHA-256 hashes) into `~/.config/mobivibe/tinyasr/`. Recording needs HTTPS (or localhost).
+
 ### Develop
 
 ```bash
@@ -111,15 +158,68 @@ MOBIVIBE_MOCK=1 npm run dev
 This starts the gateway with watch mode and the Vite dev server with hot reload; open the Vite
 URL it prints. `MOBIVIBE_MOCK=1` adds a **Mock agent** harness that streams text, edits a file
 with a diff, asks for permission and keeps a plan, so you can work on the UI without a model or
-tokens. Solid 2's dev build prints reactivity diagnostics in the browser console: keep it clean.
+tokens. With `MOCK_AGENT_WRITES=1` it really writes its edit (for checkpoints), and
+`MOCK_AGENT_STATE=<file>` keeps its sessions across restarts (for reopening). Solid 2's dev build prints reactivity diagnostics in the browser console: keep it clean.
 
 ```bash
 npm run typecheck
 ```
 
+## Deploying it as an app
+
+The `Dockerfile` at the top of the repository builds the whole server: the gateway, the web
+client and the agents (omp and opencode), plus git, the GitHub CLI and build tools for them.
+It needs no settings: the first start creates the access token and prints the link.
+
+**On an app platform** that builds Dockerfiles from a git repository (container or microVM
+based), add it like any other app:
+1. **Source:** this repository, branch `main`. The Dockerfile has the default name.
+2. **Resources:** 2 CPUs and 4 GB of memory or more; health check path `/`.
+3. **Volume:** one at `/home/mobivibe` (40 GB is plenty). Projects, sessions, agent logins,
+   the token and the SSH key live there and survive redeploys.
+4. **Networking:** HTTP port `8787`; two domains, `code.example.com` and
+   `preview.code.example.com`, both with HTTPS (previews need their own origin; behind an
+   HTTPS proxy the image serves them on `preview.<domain>` by itself).
+5. **Environment** (optional, as secrets): `ANTHROPIC_API_KEY` or other provider keys,
+   `GH_TOKEN`, `MOBIVIBE_GIT_NAME` and `MOBIVIBE_GIT_EMAIL` for the agents' commits.
+6. **Deploy.** The log shows `open https://<your domain>/#token=...` and the SSH public key
+   to add to your git host. Open the link on your phone.
+
+Agents without an API key: sign in from MobiVibe's Terminal tab (`omp`, then `/login`).
+Agents run as `mobivibe` with passwordless sudo inside the container or VM; clone projects
+into `~/projects`. Packages installed with apt last until the next deploy; the home folder
+stays.
+
+**With Docker or Podman:**
+
+```sh
+docker build -t mobivibe .
+docker run -d --name mobivibe -p 8787:8787 -p 8788:8788 -v mobivibe-home:/home/mobivibe \
+  -e ANTHROPIC_API_KEY=... mobivibe
+docker logs mobivibe      # the link with the token
+```
+
+Then put HTTPS in front of it, e.g. `tailscale serve --bg 8787` and
+`tailscale serve --bg --https=8788 http://127.0.0.1:8788` on the Docker host.
+
+## Isolating the agents
+
+Agents run as the user who runs the gateway. To contain them, run the whole gateway inside a
+VM (a microVM such as Firecracker, Cloud Hypervisor, libkrun or Kata Containers works well):
+install Node, git and your harnesses in it, share only your projects folder into it (virtiofs),
+keep only the model credentials there, and either run Tailscale inside the VM or forward
+ports 8787 and 8788 from it. The gateway, agents, terminal, checkpoints and previews then all
+see the same files and processes, inside the VM.
+
+A harness can also be any command that speaks ACP over stdio, such as
+`"command": "ssh", "args": ["agent-vm", "omp", "acp"]`. But the Files, Git, Terminal and
+Preview tabs would still run on the gateway's machine, so running everything inside the VM is
+simpler.
+
 ## Configure
 
-Environment variables: `MOBIVIBE_HOST`, `MOBIVIBE_PORT`, `MOBIVIBE_TOKEN`, `MOBIVIBE_CONFIG_DIR`.
+Environment variables: `MOBIVIBE_HOST`, `MOBIVIBE_PORT`, `MOBIVIBE_TOKEN`, `MOBIVIBE_CONFIG_DIR`,
+`MOBIVIBE_PREVIEW_PORT`, `MOBIVIBE_PREVIEW_URL`.
 
 `~/.config/mobivibe/config.json` (all optional):
 
@@ -128,6 +228,9 @@ Environment variables: `MOBIVIBE_HOST`, `MOBIVIBE_PORT`, `MOBIVIBE_TOKEN`, `MOBI
   "host": "127.0.0.1",
   "port": 8787,
   "defaultCwd": "/home/me/Projects",
+  "previewPort": 8788,
+  "previewUrl": "https://box.tailnet.ts.net:8788",
+  "voice": { "model": "en-ru-uk", "lang": "en" },
   "harnesses": [
     { "id": "omp", "name": "oh-my-pi", "command": "omp", "args": ["acp"] },
     { "id": "opencode", "name": "opencode", "command": "opencode", "args": ["acp"] }
@@ -136,7 +239,10 @@ Environment variables: `MOBIVIBE_HOST`, `MOBIVIBE_PORT`, `MOBIVIBE_TOKEN`, `MOBI
 ```
 
 Any command that speaks ACP over stdio works as a harness. A harness entry can also set `env`
-for its process.
+for its process. `previewPort: 0` turns live preview off and `"voice": false` turns dictation
+off. `previewUrl` is only needed when devices reach the preview proxy at an address the client
+can't work out (it defaults to the gateway's host on `previewPort`). `voice.lang` can be `en`,
+`ru` or `uk` with the default model.
 
 ## Layout
 
@@ -149,6 +255,10 @@ for its process.
 | `gateway/src/workspace.ts` | Files and git inside a session's folder |
 | `gateway/src/terminals.ts` | One shell per session (node-pty), with replay on reconnect |
 | `gateway/src/push.ts` | Web Push keys, subscriptions, sending |
+| `gateway/src/history.ts` | Sessions and their event logs on disk |
+| `gateway/src/checkpoints.ts` | Folder snapshots around each turn, diffs, rewinds |
+| `gateway/src/preview.ts` | Finds local dev servers; the preview proxy |
+| `gateway/src/voice.ts` | Dictation: TinyASR download and streams (`voice-worker.ts` runs it) |
 | `gateway/dev/mock-agent.ts` | Fake ACP agent for UI work |
 | `web/src/lib/` | API client, WebSocket store, transcript reducer, platform layer (web / desktop / Android) |
 | `web/src/components/` | UI |
@@ -158,12 +268,17 @@ for its process.
 ## What works
 
 - Start sessions with any installed harness in any folder; resume saved sessions
+- Every conversation saved and searchable; reopen it, or continue it in a new session
 - Streaming replies (Markdown), thinking, tool calls with status and diffs, plans, context usage
 - Permission requests answered from any device; Stop cancels the turn
 - Model, thinking level and mode switching, from whatever the harness offers
 - Attach images and text files to prompts (picker or paste)
 - Files tab: browse and read the session's folder, Markdown rendered
 - Git tab: changes, diffs, stage/unstage, commit, push
+- What each turn changed, with diffs, and undo per turn
+- Auto-approve rules per session
+- Preview tab: the app being built, through the gateway, with hot reload
+- Dictation with TinyASR, run on the gateway
 - Terminal tab: a real shell in the session's folder that keeps running when you leave,
   with Esc/Tab/Ctrl/arrow keys on phones
 - Notifications: Web Push, native on desktop with action buttons, local on Android
@@ -172,6 +287,8 @@ for its process.
 
 ## Next
 
+- A git worktree per session, so several agents can work on one repo
+- A New project flow: templates, git init, AGENTS.md, first prompt
 - Firebase Cloud Messaging, for Android notifications with the app closed
 - iOS build (needs a Mac)
 - Desktop and Android release signing and auto-update

@@ -57,11 +57,18 @@ interface RunResult {
   stderr: string;
 }
 
+/**
+ * Settings that keep a repository's own config from running programs when we only look at it:
+ * a filesystem monitor, external diff tools and text converters. (Commit hooks still run on
+ * commit, as they would in a terminal.)
+ */
+const SAFE_GIT = ["-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never"];
+
 function git(cwd: string, args: string[], timeout = 60_000): Promise<RunResult> {
   return new Promise((done) => {
     execFile(
       "git",
-      args,
+      [...SAFE_GIT, ...args],
       // Never wait on a credential prompt: there is no terminal to answer it.
       { cwd, timeout, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } },
       (error, stdout, stderr) => {
@@ -104,15 +111,17 @@ export async function gitStatus(root: string): Promise<GitStatus> {
   return status;
 }
 
+const DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"];
+
 export async function gitDiff(root: string, path: string, staged: boolean): Promise<string> {
   resolveInside(root, path);
   const status = await gitStatus(root);
   const file = status.files.find((f) => f.path === path);
   if (file?.index === "?") {
     // Untracked: show the whole file as added. Exit code 1 just means "differs".
-    return (await git(root, ["diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--no-index", "--", "/dev/null", path])).stdout;
+    return (await git(root, ["diff", ...DIFF_FLAGS, "--no-index", "--", "/dev/null", path])).stdout;
   }
-  const result = await git(root, ["diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", ...(staged ? ["--cached"] : []), "--", path]);
+  const result = await git(root, ["diff", ...DIFF_FLAGS, ...(staged ? ["--cached"] : []), "--", path]);
   if (result.code !== 0) throw new Error(result.stderr.trim() || "git diff failed");
   return result.stdout;
 }

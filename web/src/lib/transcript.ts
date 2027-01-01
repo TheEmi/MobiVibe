@@ -10,7 +10,7 @@ import type {
   ToolCallLocation,
   ToolKind,
 } from "@agentclientprotocol/sdk";
-import type { GatewayEvent, PermissionOption, SeqEvent } from "../../../shared/protocol.ts";
+import type { ChangedFile, GatewayEvent, PermissionOption, SeqEvent } from "../../../shared/protocol.ts";
 
 export type Item =
   | { kind: "user"; text: string; attachments: string[] }
@@ -33,7 +33,13 @@ export type Item =
       options: PermissionOption[];
       /** undefined = waiting, null = cancelled, string = chosen option id */
       answer: string | null | undefined;
+      /** Answered by the session's approval policy. */
+      auto: boolean;
     }
+  /** What a turn changed, with the checkpoints around it. */
+  | { kind: "checkpoint"; before: string; after: string; files: ChangedFile[] }
+  | { kind: "rewind"; to: string; from: string; files: ChangedFile[] }
+  | { kind: "continued"; fromSessionId: string; title: string | null }
   | { kind: "notice"; severity: "info" | "warning" | "error"; text: string }
   | { kind: "stop"; reason: string };
 
@@ -102,14 +108,30 @@ function applyEvent(view: SessionView, event: GatewayEvent): void {
         title: event.toolCall.title ?? findTool(items, event.toolCall.toolCallId)?.title ?? "Tool call",
         options: event.options,
         answer: undefined,
+        auto: false,
       });
       return;
 
     case "permission_resolved": {
       const item = items.find((i) => i.kind === "permission" && i.requestId === event.requestId);
-      if (item?.kind === "permission") item.answer = event.optionId;
+      if (item?.kind === "permission") {
+        item.answer = event.optionId;
+        item.auto = Boolean(event.auto);
+      }
       return;
     }
+
+    case "checkpoint":
+      items.push({ kind: "checkpoint", before: event.before, after: event.after, files: event.files });
+      return;
+
+    case "rewind":
+      items.push({ kind: "rewind", to: event.to, from: event.from, files: event.files });
+      return;
+
+    case "continued":
+      items.push({ kind: "continued", fromSessionId: event.fromSessionId, title: event.title });
+      return;
 
     case "update":
       break;

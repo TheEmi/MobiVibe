@@ -7,6 +7,8 @@ import type {
   GitStatus,
   HarnessInfo,
   OpenSessionBody,
+  PreviewLink,
+  PreviewPorts,
   SessionSummary,
 } from "../../../shared/protocol.ts";
 
@@ -81,6 +83,12 @@ export const api = {
     ),
   createSession: (c: Connection, body: CreateSessionBody) => call<SessionSummary>(c, "/api/sessions", body),
   openSession: (c: Connection, body: OpenSessionBody) => call<SessionSummary>(c, "/api/sessions/open", body),
+  continueSession: (c: Connection, sessionId: string) => call<SessionSummary>(c, "/api/sessions/continue", { sessionId }),
+  deleteSession: (c: Connection, sessionId: string) => call<{ ok: boolean }>(c, "/api/sessions/delete", { sessionId }),
+  checkpointDiff: (c: Connection, sessionId: string, from: string, to: string, path: string) =>
+    call<{ diff: string }>(c, `/api/checkpoint/diff?${query({ sessionId, from, to, path })}`),
+  previewPorts: (c: Connection, sessionId: string) => call<PreviewPorts>(c, `/api/preview/ports?${query({ sessionId })}`),
+  previewOpen: (c: Connection, port: number) => call<PreviewLink>(c, "/api/preview/open", { port }),
   dirs: (c: Connection, path?: string) =>
     call<DirListing>(c, `/api/dirs${path ? `?path=${encodeURIComponent(path)}` : ""}`),
   files: (c: Connection, sessionId: string, path: string) =>

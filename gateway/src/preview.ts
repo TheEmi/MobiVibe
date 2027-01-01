@@ -1,0 +1,275 @@
+// Live preview: shows dev servers running on the gateway's machine (the app the agent builds) on
+// any device.
+//
+// A second listener, the preview port, proxies to one local port at a time. It is a separate
+// origin from the gateway, so the previewed app can't read the MobiVibe token, and it serves the
+// app at its root, so absolute paths (/assets/..., /@vite/client) and dev-server WebSockets (hot
+// reload) work. A one-time code from the authenticated API sets a cookie that picks the port.
+import { randomBytes } from "node:crypto";
+import { readdir, readFile, readlink } from "node:fs/promises";
+import { createServer, request, type IncomingMessage, type ServerResponse } from "node:http";
+import { connect, type Socket } from "node:net";
+import type { PreviewPort } from "../../shared/protocol.ts";
+
+const COOKIE = "mobivibe_preview";
+/** How long a one-time link works. */
+const CODE_TTL = 60_000;
+/** How long a preview login lasts. */
+const VISIT_TTL = 24 * 3600_000;
+
+interface Target {
+  port: number;
+  host: string;
+  expires: number;
+}
+
+export class Preview {
+  readonly port: number;
+  private readonly codes = new Map<string, Target>();
+  private readonly visits = new Map<string, Target>();
+  /** Ports never proxied: the gateway's own. */
+  private readonly blocked: Set<number>;
+
+  constructor(host: string, port: number, gatewayPort: number) {
+    this.port = port;
+    this.blocked = new Set([port, gatewayPort]);
+    const server = createServer((req, res) => this.handle(req, res));
+    server.on("upgrade", (req, socket, head) => this.upgrade(req, socket as Socket, head));
+    server.on("error", (error) => console.error(`preview proxy on port ${port}: ${error.message}`));
+    server.listen(port, host);
+  }
+
+  /** A one-time path that logs a browser in to the preview of `port`. */
+  async link(port: number): Promise<string> {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Not a port number");
+    if (this.blocked.has(port)) throw new Error("That's MobiVibe's own port");
+    const host = await reachableHost(port);
+    if (!host) throw new Error(`Nothing is listening on port ${port}`);
+    const now = Date.now();
+    for (const [code, t] of this.codes) if (t.expires < now) this.codes.delete(code);
+    const code = randomBytes(18).toString("base64url");
+    this.codes.set(code, { port, host, expires: now + CODE_TTL });
+    return `/__mobivibe/enter?code=${code}`;
+  }
+
+  /** Local servers, those started inside `cwd` first. */
+  async ports(cwd: string): Promise<PreviewPort[]> {
+    const found = await listeningPorts();
+    return found
+      .filter((p) => !this.blocked.has(p.port))
+      .map((p) => ({ ...p, inSession: p.cwd !== null && (p.cwd === cwd || p.cwd.startsWith(cwd + "/")) }))
+      .sort((a, b) => Number(b.inSession) - Number(a.inSession) || a.port - b.port);
+  }
+
+  private visit(req: IncomingMessage): Target | null {
+    const id = cookie(req.headers.cookie, COOKIE);
+    const target = id ? this.visits.get(id) : undefined;
+    if (!target || target.expires < Date.now()) return null;
+    return target;
+  }
+
+  handle(req: IncomingMessage, res: ServerResponse): void {
+    const url = new URL(req.url ?? "/", "http://preview");
+    if (url.pathname === "/__mobivibe/enter") {
+      const code = url.searchParams.get("code") ?? "";
+      const target = this.codes.get(code);
+      this.codes.delete(code);
+      if (!target || target.expires < Date.now()) return page(res, 403, "This preview link has expired. Open the preview again from MobiVibe.");
+      const id = randomBytes(24).toString("base64url");
+      this.visits.set(id, { ...target, expires: Date.now() + VISIT_TTL });
+      const secure = req.headers["x-forwarded-proto"] === "https" || (req.socket as { encrypted?: boolean }).encrypted;
+      res.writeHead(302, {
+        Location: "/",
+        "Set-Cookie": `${COOKIE}=${id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${VISIT_TTL / 1000}${secure ? "; Secure" : ""}`,
+        "Cache-Control": "no-store",
+      });
+      res.end();
+      return;
+    }
+
+    const target = this.visit(req);
+    if (!target) return page(res, 401, "Open the preview from MobiVibe to see it here.");
+
+    const upstream = request(
+      {
+        host: target.host,
+        port: target.port,
+        method: req.method,
+        path: req.url,
+        headers: forwardHeaders(req, target),
+      },
+      (up) => {
+        const headers = { ...up.headers };
+        // Dev servers redirect to their own address; keep the browser on the proxy.
+        if (typeof headers.location === "string") headers.location = localPath(headers.location, target.port);
+        // The preview is meant to be framed by MobiVibe.
+        delete headers["x-frame-options"];
+        res.writeHead(up.statusCode ?? 502, headers);
+        up.pipe(res);
+      },
+    );
+    upstream.on("error", (error) => {
+      if (!res.headersSent) page(res, 502, `Port ${target.port} isn't answering (${(error as NodeJS.ErrnoException).code ?? error.message}). Is the dev server still running?`);
+      else res.destroy();
+    });
+    req.pipe(upstream);
+  }
+
+  /** WebSockets (hot reload): pass the upgrade through to the dev server. */
+  upgrade(req: IncomingMessage, socket: Socket, head: Buffer): void {
+    const target = this.visit(req);
+    if (!target) {
+      socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    const upstream = connect(target.port, target.host, () => {
+      const headers = forwardHeaders(req, target);
+      const lines = [`${req.method} ${req.url} HTTP/1.1`];
+      for (const [name, value] of Object.entries(headers)) {
+        for (const v of Array.isArray(value) ? value : [value]) if (v !== undefined) lines.push(`${name}: ${v}`);
+      }
+      upstream.write(lines.join("\r\n") + "\r\n\r\n");
+      if (head.length) upstream.write(head);
+      upstream.pipe(socket);
+      socket.pipe(upstream);
+    });
+    upstream.on("error", () => socket.destroy());
+    socket.on("error", () => upstream.destroy());
+  }
+}
+
+/** Request headers as the dev server expects them: addressed to localhost, without our cookie. */
+function forwardHeaders(req: IncomingMessage, target: Target): Record<string, string | string[] | undefined> {
+  const headers: Record<string, string | string[] | undefined> = { ...req.headers };
+  const self = `localhost:${target.port}`;
+  // Vite and others refuse unknown Host and Origin headers (DNS rebinding protection).
+  headers.host = self;
+  if (headers.origin) headers.origin = `http://${self}`;
+  if (typeof headers.referer === "string") {
+    try {
+      const ref = new URL(headers.referer);
+      headers.referer = `http://${self}${ref.pathname}${ref.search}`;
+    } catch {
+      delete headers.referer;
+    }
+  }
+  const rest = (headers.cookie as string | undefined)
+    ?.split(";")
+    .map((c) => c.trim())
+    .filter((c) => c && !c.startsWith(`${COOKIE}=`))
+    .join("; ");
+  if (rest) headers.cookie = rest;
+  else delete headers.cookie;
+  delete headers["x-forwarded-for"];
+  delete headers["x-forwarded-proto"];
+  delete headers["x-forwarded-host"];
+  return headers;
+}
+
+function localPath(location: string, port: number): string {
+  try {
+    const url = new URL(location);
+    if (["localhost", "127.0.0.1", "[::1]", "0.0.0.0"].includes(url.hostname) && Number(url.port) === port) {
+      return url.pathname + url.search + url.hash;
+    }
+  } catch {
+    // already relative
+  }
+  return location;
+}
+
+function cookie(header: string | undefined, name: string): string | null {
+  for (const part of (header ?? "").split(";")) {
+    const [key, ...value] = part.trim().split("=");
+    if (key === name) return value.join("=");
+  }
+  return null;
+}
+
+function page(res: ServerResponse, status: number, message: string): void {
+  res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+  res.end(
+    `<!doctype html><meta name="viewport" content="width=device-width"><title>Preview</title>` +
+      `<body style="font:16px system-ui;background:#0f1115;color:#c9d1d9;display:grid;place-items:center;height:90vh;margin:0;padding:1em;text-align:center">` +
+      `<p>${message.replace(/[<>&]/g, (c) => `&#${c.charCodeAt(0)};`)}</p>`,
+  );
+}
+
+/** Which loopback address the port answers on: dev servers bind 127.0.0.1, ::1 or both. */
+function reachableHost(port: number): Promise<string | null> {
+  const attempt = (host: string) =>
+    new Promise<boolean>((resolve) => {
+      const socket = connect({ host, port, timeout: 1500 }, () => {
+        socket.destroy();
+        resolve(true);
+      });
+      socket.on("error", () => resolve(false));
+      socket.on("timeout", () => {
+        socket.destroy();
+        resolve(false);
+      });
+    });
+  return attempt("127.0.0.1").then(async (v4) => (v4 ? "127.0.0.1" : (await attempt("::1")) ? "::1" : null));
+}
+
+// ---- finding servers (Linux /proc) -------------------------------------------
+
+/** TCP ports listening on this machine, with the program behind each when it's ours to see. */
+async function listeningPorts(): Promise<Omit<PreviewPort, "inSession">[]> {
+  const sockets = new Map<string, number>(); // socket inode → port
+  for (const file of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+    const text = await readFile(file, "utf8").catch(() => "");
+    for (const line of text.split("\n").slice(1)) {
+      const cols = line.trim().split(/\s+/);
+      if (cols[3] !== "0A") continue; // LISTEN
+      const [address, portHex] = (cols[1] ?? "").split(":");
+      if (!address || !portHex || !localOrAny(address)) continue;
+      sockets.set(cols[9]!, parseInt(portHex, 16));
+    }
+  }
+  if (sockets.size === 0) return [];
+
+  const found = new Map<number, Omit<PreviewPort, "inSession">>();
+  const pids = (await readdir("/proc").catch(() => [] as string[])).filter((name) => /^\d+$/.test(name));
+  for (const pid of pids) {
+    if (found.size === sockets.size) break;
+    const fds = await readdir(`/proc/${pid}/fd`).catch(() => null); // other users' processes: not readable
+    if (!fds) continue;
+    for (const fd of fds) {
+      const link = await readlink(`/proc/${pid}/fd/${fd}`).catch(() => "");
+      const inode = /^socket:\[(\d+)\]$/.exec(link)?.[1];
+      const port = inode ? sockets.get(inode) : undefined;
+      if (port === undefined || found.has(port)) continue;
+      const [comm, cmdline, cwd] = await Promise.all([
+        readFile(`/proc/${pid}/comm`, "utf8").catch(() => ""),
+        readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => ""),
+        readlink(`/proc/${pid}/cwd`).catch(() => null),
+      ]);
+      const argv = cmdline.split("\0").filter(Boolean);
+      found.set(port, {
+        port,
+        // The program's own name; comm can be a thread name (Node's is "node-MainThread").
+        // Chromium-based programs rewrite argv[0] into their whole command line: keep the first word.
+        command: (argv[0] ? shortArg(argv[0].split(" ")[0]!) : comm.trim()).slice(0, 40),
+        args: cmdline.split("\0").filter(Boolean).slice(0, 4).map(shortArg).join(" ").slice(0, 120),
+        cwd,
+      });
+    }
+  }
+  return [...found.values()];
+}
+
+/** Bound to loopback or to every address (not to another machine's interface). */
+function localOrAny(hex: string): boolean {
+  return (
+    hex === "00000000" || // 0.0.0.0
+    hex.endsWith("7F") || // 127.x.x.x, little-endian
+    /^0{32}$/.test(hex) || // ::
+    hex === "00000000000000000000000001000000" || // ::1
+    hex.startsWith("0000000000000000FFFF0000") // ::ffff:a.b.c.d
+  );
+}
+
+function shortArg(arg: string): string {
+  return arg.includes("/") ? arg.split("/").pop()! : arg;
+}

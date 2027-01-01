@@ -8,8 +8,11 @@
   "minTinyjsVersion": "0.87.1",
   "backend": "backend/main.ts",
   "pageOrigin": "app",
-  "popups": "external",
+  "popups": "window",
   "downloads": "ask",
+  "permissions": {
+    "microphone": "MobiVibe uses the microphone when you dictate a prompt."
+  },
   "frontend": {
     "build": "cd ../web && npm run build:desktop",
     "dist": "web-dist",

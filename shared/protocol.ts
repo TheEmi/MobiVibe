@@ -25,13 +25,20 @@ export interface HarnessInfo {
   canList: boolean;
 }
 
+/**
+ * Which permission requests the gateway answers by itself:
+ * ask = none; edits = reading, searching and editing files; all = everything.
+ */
+export type ApprovalPolicy = "ask" | "edits" | "all";
+
 export interface SessionSummary {
   sessionId: string;
   harnessId: string;
   cwd: string;
   title: string | null;
+  createdAt?: string | null;
   updatedAt: string | null;
-  /** Open in the gateway now: events are streaming and prompts can be sent. */
+  /** Open in the gateway now: events are streaming and prompts can be sent. Otherwise it's history. */
   live: boolean;
   /** A prompt turn is in progress. */
   running: boolean;
@@ -39,6 +46,13 @@ export interface SessionSummary {
   pendingPermissions: number;
   /** What the harness accepts in prompts besides text. */
   accepts: { images: boolean; files: boolean };
+  approvals: ApprovalPolicy;
+}
+
+/** A file a turn (or a rewind) changed: Added, Modified or Deleted. */
+export interface ChangedFile {
+  path: string;
+  status: "A" | "M" | "D";
 }
 
 /** A file attached to a prompt. Text files go to the agent as embedded files, images as images. */
@@ -61,8 +75,17 @@ export type GatewayEvent =
   | { kind: "turn_end"; stopReason: StopReason; at: number }
   /** The harness asks for permission to run a tool call. */
   | { kind: "permission"; requestId: string; toolCall: ToolCallUpdate; options: PermissionOption[] }
-  /** A permission request was answered (optionId null = cancelled). */
-  | { kind: "permission_resolved"; requestId: string; optionId: string | null }
+  /** A permission request was answered (optionId null = cancelled); `auto` when the session's approval policy did it. */
+  | { kind: "permission_resolved"; requestId: string; optionId: string | null; auto?: boolean }
+  /**
+   * The files a turn changed. `before` and `after` are checkpoints (snapshots of the
+   * session folder) taken around the turn; rewinding to `before` undoes the turn.
+   */
+  | { kind: "checkpoint"; before: string; after: string; files: ChangedFile[]; at: number }
+  /** This session continues an earlier one, whose transcript the agent gets with the first prompt. */
+  | { kind: "continued"; fromSessionId: string; title: string | null }
+  /** Files were put back as they were at checkpoint `to`. `from` is a snapshot of what they were, to undo the rewind. */
+  | { kind: "rewind"; to: string; from: string; files: ChangedFile[]; at: number }
   /** Something went wrong (harness exited, prompt failed, ...). */
   | { kind: "error"; message: string; at: number };
 
@@ -88,6 +111,15 @@ export type ClientMessage =
   | { type: "term_input"; sessionId: string; data: string }
   | { type: "term_resize"; sessionId: string; cols: number; rows: number }
   | { type: "term_close"; sessionId: string }
+  /** Auto-approve rules for a session's permission requests. */
+  | { type: "set_approvals"; sessionId: string; policy: ApprovalPolicy }
+  /** Put the session folder's files back as they were at a checkpoint. */
+  | { type: "rewind"; sessionId: string; to: string }
+  /** Dictation: start a stream, send 16 kHz mono 16-bit PCM (base64) in pieces, then stop for the final text. */
+  | { type: "voice_start"; id: string; lang?: string }
+  | { type: "voice_audio"; id: string; data: string }
+  | { type: "voice_stop"; id: string }
+  | { type: "voice_cancel"; id: string };
 
 /** Gateway → client over the WebSocket. */
 export type ServerMessage =
@@ -97,12 +129,18 @@ export type ServerMessage =
   | { type: "sessions"; sessions: SessionSummary[] }
   | { type: "error"; message: string; sessionId?: string }
   | { type: "term_output"; sessionId: string; data: string; replay?: boolean }
-  | { type: "term_exit"; sessionId: string; code: number };
+  | { type: "term_exit"; sessionId: string; code: number }
+  /** Dictation is getting ready: the first time, the gateway downloads the speech model. */
+  | { type: "voice_status"; id: string; status: "downloading" | "loading" | "listening"; progress?: number }
+  /** Recognized text so far: `text` is final, `partial` may still change. `done` after voice_stop. */
+  | { type: "voice_text"; id: string; text: string; partial: string; done: boolean }
+  | { type: "voice_error"; id: string; message: string };
 
 /** REST: POST /api/sessions */
 export interface CreateSessionBody {
   harnessId: string;
   cwd: string;
+  approvals?: ApprovalPolicy;
 }
 
 /** REST: POST /api/sessions/open: reopen a saved session. */
@@ -167,4 +205,28 @@ export interface GitResult {
 /** REST: GET /api/push/key and POST /api/push/subscribe { subscription } */
 export interface PushKey {
   publicKey: string;
+}
+
+/** REST: GET /api/preview/ports?sessionId= — servers listening on the gateway's machine. */
+export interface PreviewPort {
+  port: number;
+  /** Program name, e.g. "node" or "python3". */
+  command: string;
+  /** Its command line, shortened. */
+  args: string;
+  /** Its working folder. */
+  cwd: string | null;
+  /** Started from inside this session's folder: probably the app being built. */
+  inSession: boolean;
+}
+export interface PreviewPorts {
+  ports: PreviewPort[];
+  /** Port of the gateway's preview proxy. */
+  previewPort: number;
+  /** Origin to load previews from, when the gateway knows it (config previewUrl). */
+  previewUrl: string | null;
+}
+/** REST: POST /api/preview/open { port } → a one-time link (path on the preview origin). */
+export interface PreviewLink {
+  path: string;
 }

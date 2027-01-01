@@ -2,6 +2,7 @@
 // clients that open them: a phone that reconnects gets recent output replayed.
 import { spawn, type IPty } from "node-pty";
 import type { ServerMessage } from "../../shared/protocol.ts";
+import { childEnv } from "./config.ts";
 import type { Subscriber } from "./hub.ts";
 
 /** Output kept for replay when a client (re)attaches. */
@@ -25,7 +26,7 @@ export class Terminals {
         cols: clamp(cols, 20, 500),
         rows: clamp(rows, 5, 200),
         cwd,
-        env: { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" } as Record<string, string>,
+        env: childEnv({ TERM: "xterm-256color", COLORTERM: "truecolor" }),
       });
       const created: Terminal = { pty, scrollback: "", subscribers: new Set() };
       term = created;

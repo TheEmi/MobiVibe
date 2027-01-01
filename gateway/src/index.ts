@@ -1,17 +1,23 @@
+import { Checkpoints } from "./checkpoints.ts";
 import { loadConfig } from "./config.ts";
+import { History } from "./history.ts";
 import { Hub } from "./hub.ts";
+import { Preview } from "./preview.ts";
 import { Push } from "./push.ts";
 import { startServer } from "./server.ts";
 import { Terminals } from "./terminals.ts";
+import { Voice } from "./voice.ts";
 
 const config = loadConfig();
-const hub = new Hub(config.harnesses);
+const hub = new Hub(config.harnesses, new History(config.configDir), new Checkpoints(config.configDir), [config.configDir]);
 const terminals = new Terminals();
 const push = new Push(config.configDir, config.pushSubject);
+const preview = config.previewPort ? new Preview(config.host, config.previewPort, config.port) : null;
+const voice = config.voice ? new Voice(config.configDir, config.voice) : null;
 hub.onAttention = ({ sessionId, kind, title, body }) => {
   void push.notify({ title, body, sessionId, tag: `${sessionId}:${kind}` });
 };
-const server = startServer(config, hub, terminals, push);
+const server = startServer(config, { hub, terminals, push, preview, voice });
 
 server.on("listening", () => {
   const base = `http://${config.host.includes(":") ? `[${config.host}]` : config.host}:${config.port}`;
@@ -19,11 +25,13 @@ server.on("listening", () => {
   for (const h of hub.harnessInfo()) {
     console.log(`  harness ${h.id.padEnd(10)} ${h.available ? "ready" : "not found on PATH"}`);
   }
+  if (preview) console.log(`  live preview proxy on port ${preview.port}`);
   if (config.tokenSource === "generated") console.log(`  new access token saved to ${config.configDir}/token`);
   // The token goes in the URL fragment, which browsers never send to servers.
   console.log(`  open: ${base}/#token=${config.token}`);
   if (config.host === "127.0.0.1" || config.host === "localhost") {
     console.log(`  only this machine can connect. For your phone, run: tailscale serve --bg ${config.port}`);
+    if (preview) console.log(`  and for previews: tailscale serve --bg --https=${preview.port} http://127.0.0.1:${preview.port}`);
   }
 });
 
@@ -38,6 +46,7 @@ function shutdown() {
   stopping = true;
   hub.shutdown();
   terminals.shutdown();
+  voice?.shutdown();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 3000).unref();
 }

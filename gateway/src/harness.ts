@@ -12,7 +12,7 @@ import {
   type RequestPermissionResponse,
   type SessionNotification,
 } from "@agentclientprotocol/sdk";
-import { commandExists, type HarnessDef } from "./config.ts";
+import { childEnv, commandExists, type HarnessDef } from "./config.ts";
 import type { HarnessInfo } from "../../shared/protocol.ts";
 
 /** What a harness reports back to whoever owns its sessions. */
@@ -104,7 +104,7 @@ export class Harness {
       }
       const child = spawn(this.def.command, this.def.args, {
         stdio: ["pipe", "pipe", "pipe"],
-        env: { ...process.env, ...this.def.env },
+        env: childEnv(this.def.env),
       });
       const prefix = `[${this.def.id}]`;
       child.stderr!.setEncoding("utf8");

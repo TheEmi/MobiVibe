@@ -4,6 +4,7 @@ import { notifyLocal, onBackButton, onNotificationAction, onNotificationOpen, pl
 import { applyEvents, emptyView, type SessionView } from "./transcript.ts";
 import {
   WS_PROTOCOL,
+  type ApprovalPolicy,
   type Attachment,
   type ClientMessage,
   type HarnessInfo,
@@ -133,7 +134,14 @@ async function checkToken(): Promise<void> {
 
 function handleServerMessage(message: ServerMessage): void {
   switch (message.type) {
-    case "sessions":
+    case "sessions": {
+      // Sessions deleted, possibly from another device: stop following them, leave their screen.
+      const ids = new Set(message.sessions.map((s) => s.sessionId));
+      for (const old of state.sessions) {
+        if (ids.has(old.sessionId)) continue;
+        forgetSession(old.sessionId);
+        if (routeSession() === old.sessionId) openSessionView(null);
+      }
       // Reconcile so unchanged sessions keep their identity and their rows aren't rebuilt.
       setState((s) => {
         reconcile(message.sessions, "sessionId")(s.sessions);
@@ -142,6 +150,7 @@ function handleServerMessage(message: ServerMessage): void {
       // The desktop and phone apps watch every session so they can notify about any of them.
       if (platformKind !== "web") for (const s of message.sessions) if (s.live) follow(s.sessionId);
       return;
+    }
     case "events": {
       const { sessionId, events, reset = false } = message;
       if (!reset) notifyAbout(sessionId, events);
@@ -157,6 +166,11 @@ function handleServerMessage(message: ServerMessage): void {
     case "term_output":
     case "term_exit":
       terminalListeners.get(message.sessionId)?.(message);
+      return;
+    case "voice_status":
+    case "voice_text":
+    case "voice_error":
+      voiceListeners.get(message.id)?.(message);
       return;
     case "error":
       showError(message.message);
@@ -212,6 +226,48 @@ export function setConfigOption(sessionId: string, configId: string, value: stri
 
 export function setMode(sessionId: string, modeId: string): void {
   send({ type: "set_mode", sessionId, modeId });
+}
+
+export function setApprovals(sessionId: string, policy: ApprovalPolicy): void {
+  send({ type: "set_approvals", sessionId, policy });
+}
+
+/** Put the session folder's files back as they were at a checkpoint. */
+export function rewindTo(sessionId: string, to: string): boolean {
+  return send({ type: "rewind", sessionId, to });
+}
+
+/** Drop the views of sessions that no longer exist (deleted from any device). */
+export function forgetSession(sessionId: string): void {
+  followed.delete(sessionId);
+  send({ type: "unsubscribe", sessionId });
+  setState((s) => void delete s.views[sessionId]);
+}
+
+// ---- dictation ---------------------------------------------------------------
+
+export type VoiceMessage = Extract<ServerMessage, { type: "voice_status" | "voice_text" | "voice_error" }>;
+const voiceListeners = new Map<string, (message: VoiceMessage) => void>();
+
+/** A dictation stream to the gateway: send PCM pieces, then stop (final text) or cancel. */
+export function voiceStream(onMessage: (message: VoiceMessage) => void) {
+  const id = crypto.randomUUID();
+  voiceListeners.set(id, (message) => {
+    if (message.type === "voice_error" || (message.type === "voice_text" && message.done)) voiceListeners.delete(id);
+    onMessage(message);
+  });
+  if (!send({ type: "voice_start", id })) {
+    voiceListeners.delete(id);
+    throw new Error("Not connected to the gateway");
+  }
+  return {
+    audio: (data: string) => send({ type: "voice_audio", id, data }),
+    stop: () => send({ type: "voice_stop", id }),
+    cancel: () => {
+      voiceListeners.delete(id);
+      send({ type: "voice_cancel", id });
+    },
+  };
 }
 
 // ---- terminals ---------------------------------------------------------------

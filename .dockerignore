@@ -1,0 +1,10 @@
+# Only what the server image needs: the gateway, the web client, shared types.
+**/node_modules
+**/dist
+**/*.log
+.env
+.env.*
+.git
+desktop
+mobile/android
+mobile/ios

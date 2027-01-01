@@ -2,6 +2,9 @@
 // It streams thinking and text, runs a fake read and an edit that asks for
 // permission, and keeps a plan. Enable it with MOBIVIBE_MOCK=1.
 import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import { Readable, Writable } from "node:stream";
 import {
   agent,
@@ -24,6 +27,23 @@ interface MockSession {
 }
 
 const sessions = new Map<string, MockSession>();
+
+// MOCK_AGENT_STATE=<file> keeps sessions across restarts, as real harnesses do, for testing reopen.
+const stateFile = process.env.MOCK_AGENT_STATE;
+if (stateFile && existsSync(stateFile)) {
+  for (const [id, saved] of Object.entries(JSON.parse(readFileSync(stateFile, "utf8")) as Record<string, MockSession>)) {
+    sessions.set(id, { ...saved, abort: null });
+  }
+}
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+function saveState(): void {
+  if (!stateFile) return;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    const plain = Object.fromEntries([...sessions].map(([id, { abort: _abort, ...rest }]) => [id, rest]));
+    writeFileSync(stateFile, JSON.stringify(plain));
+  }, 50);
+}
 
 const MODELS = [
   { value: "mock-fast", name: "Mock Fast" },
@@ -85,6 +105,7 @@ const app = agent({ name: "mock" })
       abort: null,
     };
     sessions.set(sessionId, session);
+    saveState();
     return { sessionId, configOptions: configOptions(session), modes: modes(session) };
   })
   .onRequest(methods.agent.session.list, ({ params }) => ({
@@ -125,6 +146,7 @@ const app = agent({ name: "mock" })
 
     const emit = async (update: SessionUpdate) => {
       session.history.push(update);
+      saveState();
       session.updatedAt = new Date().toISOString();
       await client.notify(methods.client.session.update, { sessionId, update });
     };
@@ -190,6 +212,14 @@ const app = agent({ name: "mock" })
     });
     if (stopped()) return stopped()!;
     const allowed = permission.outcome.outcome === "selected" && permission.outcome.optionId !== "reject";
+    // MOCK_AGENT_WRITES=1 makes the edit real, for testing checkpoints. Off by default: the mock
+    // must not write into whatever folder a demo session uses.
+    if (allowed && process.env.MOCK_AGENT_WRITES === "1") {
+      const target = diff.path;
+      const existing = await readFile(target, "utf8").catch(() => null);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, existing === diff.newText ? `${diff.newText}// again\n` : diff.newText);
+    }
     await emit({ sessionUpdate: "tool_call_update", toolCallId: editId, status: allowed ? "completed" : "failed" });
     await emit({
       sessionUpdate: "plan",

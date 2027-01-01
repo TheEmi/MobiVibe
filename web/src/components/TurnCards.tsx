@@ -1,0 +1,122 @@
+import { createSignal, For, Show } from "solid-js";
+import { api } from "../lib/api.ts";
+import type { Item } from "../lib/transcript.ts";
+import { connection, openSessionView, rewindTo, showError, state } from "../lib/store.ts";
+import type { ChangedFile } from "../../../shared/protocol.ts";
+import { UnifiedDiff } from "./UnifiedDiff.tsx";
+
+type CheckpointItem = Extract<Item, { kind: "checkpoint" }>;
+type RewindItem = Extract<Item, { kind: "rewind" }>;
+
+const STATUS_LABEL = { A: "added", M: "changed", D: "deleted" } as const;
+
+/** The files a turn changed: open each one's diff, or undo the whole turn. */
+export function CheckpointCard(props: { sessionId: string; item: CheckpointItem }) {
+  const running = () => state.sessions.find((s) => s.sessionId === props.sessionId)?.running ?? false;
+
+  const undo = () => {
+    const n = props.item.files.length;
+    const ok = confirm(
+      `Put ${n === 1 ? "this file" : `these ${n} files`} back as they were before this turn?\n\n` +
+        "Everything changed in this folder since then is undone too, by the agent or by you. " +
+        "You can undo the rewind afterwards.",
+    );
+    if (ok && !rewindTo(props.sessionId, props.item.before)) showError("Not connected to the gateway");
+  };
+
+  return (
+    <div class="turn-card">
+      <div class="turn-head">
+        <span class="turn-title">
+          {props.item.files.length} {props.item.files.length === 1 ? "file" : "files"} changed
+        </span>
+        <button class="btn small" disabled={running()} onClick={undo} title="Rewind files to before this turn">
+          ↺ Undo turn
+        </button>
+      </div>
+      <FileDiffs sessionId={props.sessionId} files={props.item.files} from={props.item.before} to={props.item.after} />
+    </div>
+  );
+}
+
+/** A rewind: which files went back, and a way to undo it. */
+export function RewindCard(props: { sessionId: string; item: RewindItem }) {
+  const running = () => state.sessions.find((s) => s.sessionId === props.sessionId)?.running ?? false;
+  const redo = () => {
+    if (!rewindTo(props.sessionId, props.item.from)) showError("Not connected to the gateway");
+  };
+  return (
+    <div class="turn-card rewound">
+      <div class="turn-head">
+        <span class="turn-title">
+          ↺ Rewound {props.item.files.length} {props.item.files.length === 1 ? "file" : "files"}
+        </span>
+        <Show when={props.item.files.length > 0}>
+          <button class="btn small" disabled={running()} onClick={redo}>
+            Undo rewind
+          </button>
+        </Show>
+      </div>
+      <FileDiffs sessionId={props.sessionId} files={props.item.files} from={props.item.from} to={props.item.to} />
+    </div>
+  );
+}
+
+/** This session continues an earlier one. */
+export function ContinuedCard(props: { item: Extract<Item, { kind: "continued" }> }) {
+  const exists = () => state.sessions.some((s) => s.sessionId === props.item.fromSessionId);
+  return (
+    <div class="notice info">
+      Continues{" "}
+      <Show when={exists()} fallback={<b>{props.item.title ?? "an earlier session"}</b>}>
+        <button class="link-btn" onClick={() => openSessionView(props.item.fromSessionId)}>
+          {props.item.title ?? "an earlier session"}
+        </button>
+      </Show>
+      . The agent gets that conversation with your first message.
+    </div>
+  );
+}
+
+function FileDiffs(props: { sessionId: string; files: ChangedFile[]; from: string; to: string }) {
+  const [open, setOpen] = createSignal<string | null>(null);
+  const [diff, setDiff] = createSignal<string | null>(null);
+
+  const toggle = async (path: string) => {
+    if (open() === path) return setOpen(null);
+    setOpen(path);
+    setDiff(null);
+    try {
+      const result = await api.checkpointDiff(connection(), props.sessionId, props.from, props.to, path);
+      if (open() === path) setDiff(result.diff);
+    } catch (error) {
+      setOpen(null);
+      showError(error);
+    }
+  };
+
+  return (
+    <ul class="turn-files">
+      <For each={props.files.slice(0, 50)}>
+        {(file) => (
+          <li>
+            <button class="turn-file" aria-expanded={open() === file.path ? "true" : "false"} onClick={() => void toggle(file.path)}>
+              <span class={["git-code", `code-${file.status}`]} title={STATUS_LABEL[file.status]}>
+                {file.status}
+              </span>
+              <bdi dir="ltr" class="turn-path">{file.path}</bdi>
+            </button>
+            <Show when={open() === file.path}>
+              <Show when={diff() !== null} fallback={<div class="empty small">Loading…</div>}>
+                <UnifiedDiff diff={diff()!} />
+              </Show>
+            </Show>
+          </li>
+        )}
+      </For>
+      <Show when={props.files.length > 50}>
+        <li class="small muted">and {props.files.length - 50} more</li>
+      </Show>
+    </ul>
+  );
+}

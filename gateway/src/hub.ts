@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   methods,
   type ContentBlock,
@@ -8,10 +10,14 @@ import {
   type SessionConfigOption,
   type SessionModeState,
   type SessionNotification,
+  type ToolKind,
 } from "@agentclientprotocol/sdk";
+import type { Checkpoints } from "./checkpoints.ts";
 import type { HarnessDef } from "./config.ts";
 import { Harness, type HarnessEvents } from "./harness.ts";
+import type { History, SessionMeta } from "./history.ts";
 import type {
+  ApprovalPolicy,
   Attachment,
   GatewayEvent,
   HarnessInfo,
@@ -22,6 +28,23 @@ import type {
 
 /** Most events a session keeps in memory. Clients that fall further behind get a reset. */
 const MAX_EVENTS = 50_000;
+
+/**
+ * Tool kinds the "edits" policy answers by itself, when every file involved is inside the
+ * session folder. Not fetch: reading a secret and fetching a URL would leak it unasked.
+ */
+const EDIT_KINDS: ReadonlySet<ToolKind> = new Set<ToolKind>(["read", "search", "edit", "move"]);
+
+/**
+ * Path parts that always need asking, even inside the session folder: editing them runs code
+ * later (git hooks, direnv, shell startup files) or touches credentials.
+ */
+const SENSITIVE_PARTS = new Set([
+  ".git", ".husky", ".envrc", ".ssh", ".gnupg", ".aws", ".config", ".docker", ".kube",
+  ".bashrc", ".bash_profile", ".profile", ".zshrc", ".zprofile", ".npmrc", ".netrc", ".pypirc",
+]);
+
+export const APPROVAL_POLICIES: readonly ApprovalPolicy[] = ["ask", "edits", "all"];
 
 /** Anything that can receive server messages: one WebSocket client. */
 export interface Subscriber {
@@ -44,24 +67,60 @@ class Session {
   readonly sessionId: string;
   readonly harnessId: string;
   readonly cwd: string;
+  readonly createdAt: string;
   title: string | null = null;
   updatedAt: string | null = null;
+  approvals: ApprovalPolicy = "ask";
   live = true;
   running = false;
+  /** While a harness replays a session's history on reopen: we have it already. */
+  replaying = false;
   configOptions: SessionConfigOption[] = [];
   modes: SessionModeState | null = null;
   promptCaps: PromptCapabilities = {};
+  /** Tool kinds by tool call id: permission requests don't always repeat it. */
+  readonly toolKinds = new Map<string, ToolKind>();
+  /** Files each tool call touches, from its updates. */
+  readonly toolLocations = new Map<string, string[]>();
+  /** Told to the agent with the next prompt (e.g. that files were rewound). */
+  note: string | null = null;
   readonly pending = new Map<string, PendingPermission>();
   readonly subscribers = new Set<Subscriber>();
+  private readonly history: History;
+  /** Whether the event log has been read from disk. */
+  private loaded: boolean;
   private events: SeqEvent[] = [];
   private seq = 0;
   private outbox: SeqEvent[] = [];
   private flushScheduled = false;
 
-  constructor(sessionId: string, harnessId: string, cwd: string) {
-    this.sessionId = sessionId;
-    this.harnessId = harnessId;
-    this.cwd = cwd;
+  constructor(meta: Omit<SessionMeta, "createdAt"> & { createdAt?: string }, history: History, saved = false) {
+    this.sessionId = meta.sessionId;
+    this.harnessId = meta.harnessId;
+    this.cwd = meta.cwd;
+    this.title = meta.title;
+    this.createdAt = meta.createdAt ?? new Date().toISOString();
+    this.updatedAt = meta.updatedAt;
+    this.approvals = meta.approvals;
+    this.history = history;
+    this.loaded = !saved;
+    this.live = !saved;
+  }
+
+  meta(): SessionMeta {
+    return {
+      sessionId: this.sessionId,
+      harnessId: this.harnessId,
+      cwd: this.cwd,
+      title: this.title,
+      createdAt: this.createdAt,
+      updatedAt: this.updatedAt,
+      approvals: this.approvals,
+    };
+  }
+
+  save(now = false): void {
+    this.history.saveMeta(this.meta(), now);
   }
 
   summary(): SessionSummary {
@@ -70,12 +129,23 @@ class Session {
       harnessId: this.harnessId,
       cwd: this.cwd,
       title: this.title,
+      createdAt: this.createdAt,
       updatedAt: this.updatedAt,
       live: this.live,
       running: this.running,
       pendingPermissions: this.pending.size,
       accepts: { images: Boolean(this.promptCaps.image), files: true },
+      approvals: this.approvals,
     };
+  }
+
+  /** Read a saved session's events from disk, the first time they're needed. */
+  load(): void {
+    if (this.loaded) return;
+    this.loaded = true;
+    const saved = this.history.events(this.sessionId);
+    this.events = saved.slice(-MAX_EVENTS);
+    this.seq = saved.at(-1)?.seq ?? 0;
   }
 
   /** Text of the agent's most recent message. */
@@ -92,11 +162,46 @@ class Session {
     return text;
   }
 
+  /** The conversation as plain text, its last `limit` characters: to brief a new session. */
+  transcript(limit: number): string {
+    const parts: string[] = [];
+    let agent = "";
+    const flushAgent = () => {
+      if (agent.trim()) parts.push(`Agent: ${agent.trim()}`);
+      agent = "";
+    };
+    for (const { event } of this.events) {
+      if (event.kind === "prompt") {
+        flushAgent();
+        parts.push(`User: ${event.text}`);
+      } else if (event.kind === "update") {
+        const u = event.update;
+        if (u.sessionUpdate === "agent_message_chunk" && u.content.type === "text") agent += u.content.text;
+        else if (u.sessionUpdate === "user_message_chunk" && u.content.type === "text") {
+          flushAgent();
+          parts.push(`User: ${u.content.text}`);
+        } else if (u.sessionUpdate === "tool_call") {
+          flushAgent();
+          parts.push(`(tool: ${u.title})`);
+        }
+      }
+    }
+    flushAgent();
+    const text = parts.join("\n\n");
+    return text.length > limit ? `…${text.slice(-limit)}` : text;
+  }
+
+  /** Whether any prompt was sent yet. */
+  hasPrompts(): boolean {
+    return this.events.some((e) => e.event.kind === "prompt");
+  }
+
   pushConfig(): void {
     this.push({ kind: "config", configOptions: this.configOptions, modes: this.modes });
   }
 
   push(event: GatewayEvent): void {
+    this.load();
     const entry = { seq: ++this.seq, event };
     this.events.push(entry);
     if (this.events.length > MAX_EVENTS) this.events.splice(0, this.events.length - MAX_EVENTS);
@@ -109,16 +214,19 @@ class Session {
     }
   }
 
-  private flush(): void {
+  flush(): void {
     this.flushScheduled = false;
     const events = this.outbox;
     this.outbox = [];
     if (events.length === 0) return;
+    this.history.append(this.sessionId, events);
+    this.save();
     for (const sub of this.subscribers) sub.send({ type: "events", sessionId: this.sessionId, events });
   }
 
   /** Send everything after `since` to one subscriber, or a reset if it fell too far behind. */
   replay(sub: Subscriber, since: number): void {
+    this.load();
     // Events still in the outbox reach this subscriber when the outbox flushes.
     const queued = this.outbox.length ? this.outbox[0]!.seq : this.seq + 1;
     const first = this.events[0]?.seq ?? this.seq + 1;
@@ -138,9 +246,21 @@ export class Hub implements HarnessEvents {
   private readonly presence = new Map<Subscriber, { visible: boolean; sessionId: string | null }>();
   /** Called when something needs a person's attention (push notifications). */
   onAttention: (attention: Attention) => void = () => {};
+  private readonly history: History;
+  private readonly checkpoints: Checkpoints;
 
-  constructor(defs: HarnessDef[]) {
+  /** Folders no tool call is ever auto-approved in (the gateway's own config). */
+  private readonly protectedDirs: string[];
+
+  constructor(defs: HarnessDef[], history: History, checkpoints: Checkpoints, protectedDirs: string[] = []) {
     for (const def of defs) this.harnesses.set(def.id, new Harness(def, this));
+    this.history = history;
+    this.checkpoints = checkpoints;
+    this.protectedDirs = protectedDirs.map((d) => realish(d));
+    // Everything from earlier runs is history until reopened.
+    for (const meta of history.list()) {
+      this.sessions.set(meta.sessionId, new Session({ ...meta, approvals: meta.approvals ?? "ask" }, history, true));
+    }
   }
 
   // ---- queries -------------------------------------------------------------
@@ -149,7 +269,8 @@ export class Hub implements HarnessEvents {
     return [...this.harnesses.values()].map((h) => h.info());
   }
 
-  liveSessions(): SessionSummary[] {
+  /** Every session: live ones and history. */
+  allSessions(): SessionSummary[] {
     return [...this.sessions.values()].map((s) => s.summary());
   }
 
@@ -173,18 +294,23 @@ export class Hub implements HarnessEvents {
           running: false,
           pendingPermissions: 0,
           accepts: { images: false, files: true },
+          approvals: "ask" as const,
         },
     );
   }
 
   // ---- session lifecycle -------------------------------------------------
 
-  async createSession(harnessId: string, cwd: string): Promise<SessionSummary> {
+  async createSession(harnessId: string, cwd: string, approvals: ApprovalPolicy = "ask"): Promise<SessionSummary> {
     const harness = this.harness(harnessId);
     const response = await harness.request((agent) =>
       agent.request(methods.agent.session.new, { cwd, mcpServers: [] }),
     );
-    const session = new Session(response.sessionId, harnessId, cwd);
+    const session = new Session(
+      { sessionId: response.sessionId, harnessId, cwd, title: null, updatedAt: new Date().toISOString(), approvals: checkPolicy(approvals) },
+      this.history,
+    );
+    session.save(true);
     session.promptCaps = (await harness.agent()).init.agentCapabilities?.promptCapabilities ?? {};
     session.configOptions = response.configOptions ?? [];
     session.modes = response.modes ?? null;
@@ -194,15 +320,44 @@ export class Hub implements HarnessEvents {
     return session.summary();
   }
 
-  /** Reopen a saved session. The harness replays its history as session/update events. */
+  /**
+   * Reopen a session. For one from our history, the harness reloads its context and we keep our
+   * own log; for one only the harness knows (started elsewhere), its replayed history becomes the log.
+   */
   async openSession(harnessId: string, sessionId: string, cwd: string): Promise<SessionSummary> {
+    if (typeof sessionId !== "string" || !sessionId || sessionId.length > 256) throw new Error("Not a session id");
+    if (typeof cwd !== "string" || !cwd.startsWith("/")) throw new Error("cwd must be an absolute path");
     const existing = this.sessions.get(sessionId);
     if (existing?.live) return existing.summary();
-
     const harness = this.harness(harnessId);
+    if (!(await harness.agent()).init.agentCapabilities?.loadSession) {
+      throw new Error(`${harness.info().name} can't reopen sessions. Start a new one; this conversation stays in your history.`);
+    }
+
+    if (existing) {
+      existing.load();
+      existing.replaying = true;
+      try {
+        const response = await harness.request((agent) =>
+          agent.request(methods.agent.session.load, { sessionId, cwd: existing.cwd, mcpServers: [] }),
+        );
+        existing.promptCaps = (await harness.agent()).init.agentCapabilities?.promptCapabilities ?? {};
+        existing.configOptions = response?.configOptions ?? [];
+        existing.modes = response?.modes ?? null;
+        existing.live = true;
+        existing.pushConfig();
+      } finally {
+        existing.replaying = false;
+      }
+      this.broadcastSessions();
+      return existing.summary();
+    }
+
     // Register first so the replayed history lands in this session's log.
-    const session = new Session(sessionId, harnessId, cwd);
-    if (existing) session.title = existing.title;
+    const session = new Session(
+      { sessionId, harnessId, cwd, title: null, updatedAt: new Date().toISOString(), approvals: "ask" },
+      this.history,
+    );
     this.sessions.set(sessionId, session);
     try {
       const response = await harness.request((agent) =>
@@ -213,17 +368,42 @@ export class Hub implements HarnessEvents {
       session.modes = response?.modes ?? null;
       session.pushConfig();
     } catch (error) {
-      if (existing) this.sessions.set(sessionId, existing);
-      else this.sessions.delete(sessionId);
+      this.sessions.delete(sessionId);
+      this.history.delete(sessionId);
       throw error;
     }
-    // Clients watching the old, dead session start over from the reloaded history.
-    for (const sub of existing?.subscribers ?? []) {
-      session.subscribers.add(sub);
-      session.replay(sub, 0);
-    }
+    session.save(true);
     this.broadcastSessions();
     return session.summary();
+  }
+
+  /**
+   * Carry on a conversation the harness can't reopen: a new session in the same folder, which
+   * gets the earlier transcript with its first prompt.
+   */
+  async continueSession(sessionId: string): Promise<SessionSummary> {
+    const old = this.session(sessionId);
+    old.load();
+    const summary = await this.createSession(old.harnessId, old.cwd, old.approvals);
+    const next = this.session(summary.sessionId);
+    next.title = old.title ? `${old.title.replace(/ \(continued\)$/, "")} (continued)` : null;
+    next.note =
+      "[Context from MobiVibe: this continues an earlier conversation in this folder, which you can't see. " +
+      `Its transcript, most recent part:\n\n${old.transcript(30_000)}\n\n— end of the earlier conversation. The user's new message follows.]`;
+    next.push({ kind: "continued", fromSessionId: old.sessionId, title: old.title });
+    next.save(true);
+    this.broadcastSessions();
+    return next.summary();
+  }
+
+  /** Forget a session and its history. The harness may still have its own copy. */
+  deleteSession(sessionId: string): void {
+    const session = this.session(sessionId);
+    if (session.running) throw new Error("The agent is working in this session. Stop it first.");
+    for (const requestId of [...session.pending.keys()]) this.resolvePermission(sessionId, requestId, null);
+    this.sessions.delete(sessionId);
+    this.history.delete(sessionId);
+    this.broadcastSessions();
   }
 
   async prompt(sessionId: string, text: string, attachments: Attachment[] = []): Promise<void> {
@@ -231,11 +411,15 @@ export class Hub implements HarnessEvents {
     if (!session.live) throw new Error("This session is closed. Reopen it first.");
     if (session.running) throw new Error("The agent is still working. Stop it or wait for it to finish.");
     const harness = this.harness(session.harnessId);
-    const prompt = buildPrompt(text, attachments, session.promptCaps);
+    const note = session.note;
+    const prompt = buildPrompt(note ? `${note}\n\n${text}` : text, attachments, session.promptCaps);
 
     session.running = true;
+    if (!session.title && !session.hasPrompts()) session.title = titleFrom(text);
     session.push({ kind: "prompt", text, attachments: attachments.map((a) => a.name), at: Date.now() });
     this.broadcastSessions();
+    const before = await this.snapshot(session);
+    session.note = null;
     try {
       const response = await harness.request((agent) =>
         agent.request(methods.agent.session.prompt, { sessionId, prompt }),
@@ -253,9 +437,59 @@ export class Hub implements HarnessEvents {
       session.push({ kind: "error", message: errorMessage(error), at: Date.now() });
       this.attention({ sessionId, kind: "error", title: `${session.title || shortPath(session.cwd)} failed`, body: errorMessage(error) });
     } finally {
+      if (before) await this.recordTurn(session, before);
       session.running = false;
       this.broadcastSessions();
     }
+  }
+
+  /** Snapshot a session's folder; null when it can't be checkpointed. */
+  private async snapshot(session: Session): Promise<string | null> {
+    if (!this.checkpoints.supported(session.cwd)) return null;
+    try {
+      return await this.checkpoints.snapshot(session.cwd);
+    } catch (error) {
+      console.error(`checkpoint of ${session.cwd}: ${errorMessage(error)}`);
+      return null;
+    }
+  }
+
+  /** After a turn: log which files it changed, with checkpoints to view or undo them. */
+  private async recordTurn(session: Session, before: string): Promise<void> {
+    const after = await this.snapshot(session);
+    if (!after) return;
+    try {
+      const files = await this.checkpoints.changes(session.cwd, before, after);
+      if (files.length) session.push({ kind: "checkpoint", before, after, files, at: Date.now() });
+    } catch (error) {
+      console.error(`checkpoint of ${session.cwd}: ${errorMessage(error)}`);
+    }
+  }
+
+  /** Put the session folder back as it was at checkpoint `to`. */
+  async rewind(sessionId: string, to: string): Promise<void> {
+    const session = this.session(sessionId);
+    if (session.running) throw new Error("Wait for the agent to finish, or stop it, before rewinding.");
+    const { from, files } = await this.checkpoints.restore(session.cwd, to);
+    session.push({ kind: "rewind", to, from, files, at: Date.now() });
+    if (files.length) {
+      const list = files.slice(0, 20).map((f) => f.path).join(", ") + (files.length > 20 ? `, and ${files.length - 20} more` : "");
+      session.note =
+        `[Note from MobiVibe: the user rewound files in this folder to an earlier checkpoint (${list}). ` +
+        `Files may differ from what you last saw: read them again before editing.]`;
+    }
+  }
+
+  /** The diff of one file between two checkpoints of a session. */
+  checkpointDiff(sessionId: string, from: string, to: string, path: string): Promise<string> {
+    return this.checkpoints.diff(this.session(sessionId).cwd, from, to, path);
+  }
+
+  setApprovals(sessionId: string, policy: ApprovalPolicy): void {
+    const session = this.session(sessionId);
+    session.approvals = checkPolicy(policy);
+    session.save(true);
+    this.broadcastSessions();
   }
 
   async cancel(sessionId: string): Promise<void> {
@@ -315,7 +549,7 @@ export class Hub implements HarnessEvents {
 
   addListener(sub: Subscriber): void {
     this.listeners.add(sub);
-    sub.send({ type: "sessions", sessions: this.liveSessions() });
+    sub.send({ type: "sessions", sessions: this.allSessions() });
   }
 
   removeListener(sub: Subscriber): void {
@@ -325,6 +559,8 @@ export class Hub implements HarnessEvents {
   }
 
   subscribe(sub: Subscriber, sessionId: string, since: number): void {
+    // Unknown ids: a session deleted from another device. Nothing to show.
+    if (!this.sessions.has(sessionId)) return sub.send({ type: "events", sessionId, events: [], reset: true });
     const session = this.session(sessionId);
     session.subscribers.add(sub);
     session.replay(sub, since);
@@ -335,6 +571,8 @@ export class Hub implements HarnessEvents {
   }
 
   shutdown(): void {
+    for (const session of this.sessions.values()) session.flush();
+    this.history.flush([...this.sessions.values()].map((s) => s.meta()));
     for (const harness of this.harnesses.values()) harness.stop();
   }
 
@@ -343,10 +581,19 @@ export class Hub implements HarnessEvents {
   onUpdate(_harnessId: string, { sessionId, update }: SessionNotification): void {
     const session = this.sessions.get(sessionId);
     if (!session) return; // e.g. a subagent's child session we never opened
+    if (session.replaying) return; // reopening: our log already has this
+    if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+      if (update.kind) session.toolKinds.set(update.toolCallId, update.kind);
+      const paths = [
+        ...(update.locations ?? []).map((l) => l.path),
+        ...(update.content ?? []).flatMap((c) => (c.type === "diff" ? [c.path] : [])),
+      ];
+      if (paths.length) session.toolLocations.set(update.toolCallId, [...new Set([...(session.toolLocations.get(update.toolCallId) ?? []), ...paths])]);
+    }
     // While our own prompt runs, the gateway already logged it as a "prompt"
     // event; an agent's echo of it would show the message twice.
     if (update.sessionUpdate === "user_message_chunk" && session.running) return;
-    if (update.sessionUpdate === "session_info_update" && update.title !== undefined) {
+    if (update.sessionUpdate === "session_info_update" && update.title) {
       session.title = update.title;
       this.broadcastSessions();
     }
@@ -369,6 +616,18 @@ export class Hub implements HarnessEvents {
     const session = this.sessions.get(request.sessionId);
     if (!session) return Promise.resolve({ outcome: { outcome: "cancelled" } });
     const requestId = randomUUID();
+
+    // The session's approval policy may answer by itself. Allow once, so the harness's own
+    // remembered permissions don't change behind the user's back.
+    const allow = this.autoApproves(session, request)
+      ? (request.options.find((o) => o.kind === "allow_once") ?? request.options.find((o) => o.kind === "allow_always"))
+      : undefined;
+    if (allow) {
+      session.push({ kind: "permission", requestId, toolCall: request.toolCall, options: request.options });
+      session.push({ kind: "permission_resolved", requestId, optionId: allow.optionId, auto: true });
+      return Promise.resolve({ outcome: { outcome: "selected", optionId: allow.optionId } });
+    }
+
     return new Promise((resolve) => {
       session.pending.set(requestId, { resolve });
       // The agent withdrew the request (for example, its turn was cancelled).
@@ -400,6 +659,31 @@ export class Hub implements HarnessEvents {
 
   // ---- helpers -------------------------------------------------------------
 
+  /** Whether the session's approval policy answers this request without asking. */
+  private autoApproves(session: Session, request: RequestPermissionRequest): boolean {
+    if (session.approvals === "all") return true;
+    if (session.approvals === "ask") return false;
+    const id = request.toolCall.toolCallId;
+    const kind = request.toolCall.kind ?? session.toolKinds.get(id);
+    if (!kind || !EDIT_KINDS.has(kind)) return false;
+    const paths = [
+      ...(request.toolCall.locations ?? []).map((l) => l.path),
+      ...(session.toolLocations.get(id) ?? []),
+    ];
+    // Without knowing which files it touches, it can't be checked: ask.
+    return paths.length > 0 && paths.every((path) => this.safeToAutoApprove(session.cwd, path));
+  }
+
+  /** Inside the session folder (following symlinks), not in a protected folder, not a sensitive file. */
+  private safeToAutoApprove(cwd: string, path: string): boolean {
+    const root = realish(cwd);
+    const full = realish(resolve(cwd, path));
+    const rel = relative(root, full);
+    if (rel.startsWith("..") || isAbsolute(rel)) return false;
+    if (this.protectedDirs.some((dir) => full === dir || full.startsWith(dir + sep))) return false;
+    return !rel.split(sep).some((part) => SENSITIVE_PARTS.has(part));
+  }
+
   private harness(id: string): Harness {
     const harness = this.harnesses.get(id);
     if (!harness) throw new Error(`Unknown harness: ${id}`);
@@ -419,7 +703,7 @@ export class Hub implements HarnessEvents {
   }
 
   private broadcastSessions(): void {
-    const message: ServerMessage = { type: "sessions", sessions: this.liveSessions() };
+    const message: ServerMessage = { type: "sessions", sessions: this.allSessions() };
     for (const sub of this.listeners) sub.send(message);
   }
 }
@@ -445,6 +729,34 @@ function buildPrompt(text: string, attachments: Attachment[], caps: PromptCapabi
     }
   }
   return [{ type: "text", text: inlined.length ? `${text}\n\n${inlined.join("\n\n")}` : text }, ...blocks];
+}
+
+/** A path with symlinks resolved, for as much of it as exists (the file itself may be new). */
+function realish(path: string): string {
+  const missing: string[] = [];
+  let current = resolve(path);
+  for (;;) {
+    try {
+      return join(realpathSync(current), ...missing.reverse());
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) return resolve(path);
+      missing.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
+function checkPolicy(policy: unknown): ApprovalPolicy {
+  if (!APPROVAL_POLICIES.includes(policy as ApprovalPolicy)) throw new Error(`Unknown approval policy: ${String(policy)}`);
+  return policy as ApprovalPolicy;
+}
+
+/** A first prompt, shortened to a session title. */
+function titleFrom(text: string): string | null {
+  const line = text.trim().split("\n")[0]!.trim();
+  if (!line) return null;
+  return line.length > 60 ? `${line.slice(0, 57).trimEnd()}…` : line;
 }
 
 function shortPath(path: string): string {

@@ -4,10 +4,13 @@ import { readdir } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
+import type { Socket } from "node:net";
 import type { Config } from "./config.ts";
 import { errorMessage, type Hub, type Subscriber } from "./hub.ts";
+import type { Preview } from "./preview.ts";
 import type { Push } from "./push.ts";
 import type { Terminals } from "./terminals.ts";
+import type { Voice } from "./voice.ts";
 import { gitCommit, gitDiff, gitPush, gitStage, gitStatus, listFiles, readFile } from "./workspace.ts";
 import {
   WS_PROTOCOL,
@@ -35,7 +38,15 @@ const MAX_BODY = 1024 * 1024;
 /** Largest WebSocket message accepted: a prompt with a few attached images. */
 const MAX_WS_MESSAGE = 32 * 1024 * 1024;
 
-export function startServer(config: Config, hub: Hub, terminals: Terminals, push: Push) {
+export interface Services {
+  hub: Hub;
+  terminals: Terminals;
+  push: Push;
+  preview: Preview | null;
+  voice: Voice | null;
+}
+
+export function startServer(config: Config, { hub, terminals, push, preview, voice }: Services) {
   const tokenOk = (candidate: string | undefined): boolean => {
     if (!candidate) return false;
     const a = Buffer.from(candidate);
@@ -50,18 +61,43 @@ export function startServer(config: Config, hub: Hub, terminals: Terminals, push
     });
   });
 
+  const hostOf = (req: IncomingMessage): string => (req.headers.host ?? "").toLowerCase();
+
+  /** Whether a request is for the preview host name (see Config.previewHost). */
+  const forPreview = (req: IncomingMessage): boolean => {
+    if (!preview || !config.previewHost) return false;
+    const host = hostOf(req).replace(/:\d+$/, "");
+    return config.previewHost === "auto" ? host.startsWith("preview.") : host === config.previewHost;
+  };
+
+  /** Where the client opens previews, as seen from this request; null = the gateway's host on the preview port. */
+  function previewUrlFor(req: IncomingMessage): string | null {
+    if (config.previewUrl) return config.previewUrl;
+    if (config.previewHost === "auto") {
+      const host = hostOf(req);
+      const https = req.headers["x-forwarded-proto"] === "https";
+      return https && host && !host.includes(":") && !host.startsWith("preview.") ? `https://preview.${host}` : null;
+    }
+    return config.previewHost ? `https://${config.previewHost}` : null;
+  }
+
   async function handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (forPreview(req)) return preview!.handle(req, res);
     const url = new URL(req.url ?? "/", "http://localhost");
     // Native and desktop wrappers load the client from their own origin.
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "no-referrer");
     if (req.method === "OPTIONS") {
       res.writeHead(204).end();
       return;
     }
 
     if (!url.pathname.startsWith("/api/")) {
+      res.setHeader("Content-Security-Policy", contentSecurityPolicy(req));
+      res.setHeader("X-Frame-Options", "DENY");
       serveStatic(config.webDist, url.pathname, res);
       return;
     }
@@ -84,7 +120,7 @@ export function startServer(config: Config, hub: Hub, terminals: Terminals, push
           return sendJson(res, 200, hub.harnessInfo());
 
         case "GET /api/sessions":
-          return sendJson(res, 200, hub.liveSessions());
+          return sendJson(res, 200, hub.allSessions());
 
         case "GET /api/sessions/saved": {
           const harnessId = url.searchParams.get("harness") ?? "";
@@ -95,12 +131,45 @@ export function startServer(config: Config, hub: Hub, terminals: Terminals, push
         case "POST /api/sessions": {
           const body = (await readJson(req)) as CreateSessionBody;
           const cwd = await checkDir(body.cwd);
-          return sendJson(res, 200, await hub.createSession(body.harnessId, cwd));
+          return sendJson(res, 200, await hub.createSession(body.harnessId, cwd, body.approvals));
         }
 
         case "POST /api/sessions/open": {
           const body = (await readJson(req)) as OpenSessionBody;
           return sendJson(res, 200, await hub.openSession(body.harnessId, body.sessionId, body.cwd));
+        }
+
+        case "POST /api/sessions/continue": {
+          const body = (await readJson(req)) as { sessionId: string };
+          return sendJson(res, 200, await hub.continueSession(body.sessionId));
+        }
+
+        case "POST /api/sessions/delete": {
+          const body = (await readJson(req)) as { sessionId: string };
+          hub.deleteSession(body.sessionId);
+          return sendJson(res, 200, { ok: true });
+        }
+
+        case "GET /api/checkpoint/diff": {
+          const p = url.searchParams;
+          const diff = await hub.checkpointDiff(p.get("sessionId") ?? "", p.get("from") ?? "", p.get("to") ?? "", p.get("path") ?? "");
+          return sendJson(res, 200, { diff });
+        }
+
+        // ---- live preview ----
+        case "GET /api/preview/ports": {
+          if (!preview) return sendJson(res, 404, { error: "Live preview is turned off (previewPort: 0)." });
+          return sendJson(res, 200, {
+            ports: await preview.ports(sessionCwd(url)),
+            previewPort: preview.port,
+            previewUrl: previewUrlFor(req),
+          });
+        }
+
+        case "POST /api/preview/open": {
+          if (!preview) return sendJson(res, 404, { error: "Live preview is turned off (previewPort: 0)." });
+          const body = (await readJson(req)) as { port: number };
+          return sendJson(res, 200, { path: await preview.link(Number(body.port)) });
         }
 
         case "GET /api/dirs":
@@ -160,6 +229,39 @@ export function startServer(config: Config, hub: Hub, terminals: Terminals, push
     }
   }
 
+  /**
+   * What the app's pages may load: only the app's own scripts (and the dictation worklet, a blob),
+   * no remote images, connections to this gateway only, frames from the preview proxy only, and
+   * no framing of the app by other sites.
+   */
+  function contentSecurityPolicy(req: IncomingMessage): string {
+    const host = req.headers.host ?? "localhost";
+    const https = req.headers["x-forwarded-proto"] === "https";
+    const frames: string[] = [];
+    if (preview) {
+      const hostname = host.replace(/:\d+$/, "");
+      frames.push(`${https ? "https" : "http"}://${hostname}:${preview.port}`);
+      const url = previewUrlFor(req);
+      if (url) frames.push(new URL(url).origin);
+    }
+    return [
+      "default-src 'self'",
+      "script-src 'self' blob:",
+      // xterm.js and Solid set styles from script; inline styles can't run code.
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data: blob:",
+      "font-src 'self'",
+      `connect-src 'self' ws://${host} wss://${host}`,
+      `frame-src ${frames.length ? frames.join(" ") : "'none'"}`,
+      "worker-src 'self' blob:",
+      "media-src 'self' blob:",
+      "object-src 'none'",
+      "base-uri 'none'",
+      "form-action 'none'",
+      "frame-ancestors 'none'",
+    ].join("; ");
+  }
+
   function sessionCwd(url: URL): string {
     return hub.cwdOf(url.searchParams.get("sessionId") ?? "");
   }
@@ -174,6 +276,7 @@ export function startServer(config: Config, hub: Hub, terminals: Terminals, push
   });
 
   server.on("upgrade", (req, socket, head) => {
+    if (forPreview(req)) return preview!.upgrade(req, socket as Socket, head);
     const url = new URL(req.url ?? "/", "http://localhost");
     const offered = (req.headers["sec-websocket-protocol"] ?? "").split(",").map((p) => p.trim());
     if (url.pathname !== "/ws" || !offered.includes(WS_PROTOCOL) || !offered.some(tokenOk)) {
@@ -205,6 +308,7 @@ export function startServer(config: Config, hub: Hub, terminals: Terminals, push
       clearInterval(heartbeat);
       hub.removeListener(sub);
       terminals.detach(sub);
+      voice?.detach(sub);
     });
 
     ws.on("message", (data) => {
@@ -250,6 +354,19 @@ export function startServer(config: Config, hub: Hub, terminals: Terminals, push
         return terminals.resize(message.sessionId, message.cols, message.rows);
       case "term_close":
         return terminals.close(message.sessionId);
+      case "set_approvals":
+        return hub.setApprovals(message.sessionId, message.policy);
+      case "rewind":
+        return hub.rewind(message.sessionId, message.to);
+      case "voice_start":
+        if (!voice) return sub.send({ type: "voice_error", id: message.id, message: "Dictation is turned off on this gateway." });
+        return voice.start(sub, message.id, message.lang);
+      case "voice_audio":
+        return voice?.audio(message.id, message.data);
+      case "voice_stop":
+        return voice?.stop(message.id);
+      case "voice_cancel":
+        return voice?.cancel(message.id);
     }
   }
 

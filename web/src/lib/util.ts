@@ -17,3 +17,15 @@ export function fileToBase64(file: File): Promise<string> {
     reader.readAsDataURL(file);
   });
 }
+
+/** "just now", "5 min ago", "3 h ago", "yesterday", "4 days ago", or a date. */
+export function ago(iso: string): string {
+  const then = new Date(iso);
+  const seconds = (Date.now() - then.getTime()) / 1000;
+  if (seconds < 60) return "just now";
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} h ago`;
+  if (seconds < 2 * 86400) return "yesterday";
+  if (seconds < 7 * 86400) return `${Math.floor(seconds / 86400)} days ago`;
+  return then.toLocaleDateString(undefined, { month: "short", day: "numeric", year: then.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+}

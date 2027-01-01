@@ -24,6 +24,18 @@ export interface Config {
   pushSubject: string;
   /** Built web client to serve, if it exists. */
   webDist: string;
+  /** Port of the live-preview proxy; 0 = off. */
+  previewPort: number;
+  /** Where devices reach the preview proxy, e.g. https://box.tailnet.ts.net:8788. Null = the gateway's host on previewPort. */
+  previewUrl: string | null;
+  /**
+   * A host name the gateway's own port serves previews on, for setups where only one port is
+   * reachable (a reverse proxy with a domain per app). "auto": when the app is opened through an
+   * HTTPS proxy on a domain without a port, previews are on preview.<that domain>.
+   */
+  previewHost: string | null;
+  /** Dictation (TinyASR): language pack and default language; null = off. */
+  voice: { model: string; lang: string } | null;
 }
 
 /** Harnesses that speak ACP over stdio. Add your own in config.json. */
@@ -39,6 +51,11 @@ interface FileConfig {
   pushSubject?: string;
   /** Replaces the default harness list. */
   harnesses?: HarnessDef[];
+  previewPort?: number;
+  previewUrl?: string;
+  previewHost?: string;
+  /** false turns dictation off. */
+  voice?: false | { model?: string; lang?: string };
 }
 
 export function loadConfig(): Config {
@@ -68,9 +85,14 @@ export function loadConfig(): Config {
     throw new Error("MOBIVIBE_TOKEN must be at least 16 characters of A-Z a-z 0-9 . _ ~ -");
   }
 
+  const port = Number(process.env.MOBIVIBE_PORT ?? file.port ?? 8787);
   return {
     host: process.env.MOBIVIBE_HOST ?? file.host ?? "127.0.0.1",
-    port: Number(process.env.MOBIVIBE_PORT ?? file.port ?? 8787),
+    port,
+    previewPort: Number(process.env.MOBIVIBE_PREVIEW_PORT ?? file.previewPort ?? port + 1),
+    previewHost: (process.env.MOBIVIBE_PREVIEW_HOST ?? file.previewHost ?? "").toLowerCase() || null,
+    previewUrl: process.env.MOBIVIBE_PREVIEW_URL ?? file.previewUrl ?? null,
+    voice: file.voice === false ? null : { model: file.voice?.model ?? "en-ru-uk", lang: file.voice?.lang ?? "en" },
     token,
     tokenSource,
     configDir,
@@ -85,6 +107,18 @@ export function loadConfig(): Config {
     ],
     webDist: new URL("../../web/dist", import.meta.url).pathname,
   };
+}
+
+/**
+ * The environment for processes the gateway starts (agents, shells): its own, minus MobiVibe's
+ * settings. An agent that could read the token could answer its own permission requests.
+ */
+export function childEnv(extra: Record<string, string> = {}): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && !key.startsWith("MOBIVIBE_")) env[key] = value;
+  }
+  return { ...env, ...extra };
 }
 
 /** Whether `command` can be run: an executable path, or a name found on PATH. */

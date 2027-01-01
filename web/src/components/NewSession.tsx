@@ -1,11 +1,16 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { api } from "../lib/api.ts";
+import type { ApprovalPolicy } from "../../../shared/protocol.ts";
 import { connection, openSessionView, showError, state } from "../lib/store.ts";
 import type { DirListing, SessionSummary } from "../../../shared/protocol.ts";
 
 export function NewSession(props: { onClose: () => void }) {
   const available = createMemo(() => state.harnesses.filter((h) => h.available));
   const [harnessId, setHarnessId] = createSignal(() => available()[0]?.id ?? "");
+  // The last choice is the default next time.
+  const [approvals, setApprovals] = createSignal<ApprovalPolicy>(
+    (localStorage.getItem("mobivibe.approvals") as ApprovalPolicy | null) ?? "ask",
+  );
   const [listing, setListing] = createSignal<DirListing | null>(null);
   const [saved, setSaved] = createSignal<SessionSummary[]>([]);
   const [busy, setBusy] = createSignal(false);
@@ -48,7 +53,8 @@ export function NewSession(props: { onClose: () => void }) {
     if (!cwd || !harnessId()) return;
     setBusy(true);
     try {
-      const session = await api.createSession(connection(), { harnessId: harnessId(), cwd });
+      localStorage.setItem("mobivibe.approvals", approvals());
+      const session = await api.createSession(connection(), { harnessId: harnessId(), cwd, approvals: approvals() });
       props.onClose();
       openSessionView(session.sessionId);
     } catch (error) {
@@ -92,6 +98,15 @@ export function NewSession(props: { onClose: () => void }) {
             }}
           >
             <For each={available()}>{(h) => <option value={h.id}>{h.name}</option>}</For>
+          </select>
+        </label>
+
+        <label class="field">
+          <span>Approvals</span>
+          <select value={approvals()} onChange={(e) => setApprovals(e.currentTarget.value as ApprovalPolicy)}>
+            <option value="ask">Ask me every time</option>
+            <option value="edits">Allow reading and editing files in this folder</option>
+            <option value="all">Allow everything</option>
           </select>
         </label>
 

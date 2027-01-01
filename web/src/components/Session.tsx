@@ -1,28 +1,38 @@
 import { createEffect, createMemo, createSignal, For, lazy, Match, Show, Switch } from "solid-js";
 import type { SessionConfigOption, SessionConfigSelectOption } from "@agentclientprotocol/sdk";
-import { follow, openSessionView, setConfigOption, setMode, state } from "../lib/store.ts";
+import { follow, openSessionView, setApprovals, setConfigOption, setMode, state } from "../lib/store.ts";
+import type { ApprovalPolicy } from "../../../shared/protocol.ts";
 import { basename } from "../lib/util.ts";
 import { ChatPanel } from "./ChatPanel.tsx";
 import { FilesPanel } from "./FilesPanel.tsx";
 import { GitPanel } from "./GitPanel.tsx";
+import { PreviewPanel } from "./PreviewPanel.tsx";
 
 // xterm.js is the biggest dependency: load it only when a terminal is opened.
 const TerminalPanel = lazy(() => import("./TerminalPanel.tsx"));
 
-type Tab = "chat" | "files" | "git" | "terminal";
+type Tab = "chat" | "files" | "git" | "terminal" | "preview";
 const TABS: { id: Tab; label: string }[] = [
   { id: "chat", label: "Chat" },
   { id: "files", label: "Files" },
   { id: "git", label: "Git" },
   { id: "terminal", label: "Terminal" },
+  { id: "preview", label: "Preview" },
+];
+
+const APPROVALS: { id: ApprovalPolicy; label: string }[] = [
+  { id: "ask", label: "Ask me every time" },
+  { id: "edits", label: "Allow reading and editing files in this folder" },
+  { id: "all", label: "Allow everything" },
 ];
 
 export function Session(props: { sessionId: string }) {
   const view = createMemo(() => state.views[props.sessionId]);
   const summary = createMemo(() => state.sessions.find((s) => s.sessionId === props.sessionId));
   const [tab, setTab] = createSignal<Tab>("chat");
-  // Keep the terminal mounted once opened, so switching tabs doesn't lose it.
+  // Keep the terminal and the preview mounted once opened, so switching tabs doesn't lose them.
   const [terminalOpened, setTerminalOpened] = createSignal(false);
+  const [previewOpened, setPreviewOpened] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
 
   createEffect(
@@ -39,6 +49,7 @@ export function Session(props: { sessionId: string }) {
 
   const choose = (id: Tab) => {
     if (id === "terminal") setTerminalOpened(true);
+    if (id === "preview") setPreviewOpened(true);
     setTab(id);
   };
 
@@ -63,7 +74,7 @@ export function Session(props: { sessionId: string }) {
             </div>
           )}
         </Show>
-        <Show when={(view()?.configOptions.length ?? 0) > 0 || view()?.modes}>
+        <Show when={summary()}>
           <button
             class={["icon-btn", { on: settingsOpen() }]}
             aria-label="Session settings"
@@ -105,6 +116,11 @@ export function Session(props: { sessionId: string }) {
             <TerminalPanel sessionId={props.sessionId} visible={tab() === "terminal"} />
           </div>
         </Show>
+        <Show when={previewOpened()}>
+          <div class={["preview-host", { hidden: tab() !== "preview" }]}>
+            <PreviewPanel sessionId={props.sessionId} visible={tab() === "preview"} />
+          </div>
+        </Show>
       </div>
     </section>
   );
@@ -128,8 +144,19 @@ function SettingsMenu(props: { sessionId: string; onClose: () => void }) {
     return modes && !options().some((o) => o.category === "mode" || o.id === "mode") ? modes : null;
   });
 
+  const summary = createMemo(() => state.sessions.find((s) => s.sessionId === props.sessionId));
+
   return (
     <div class="settings" onKeyDown={(e) => e.key === "Escape" && props.onClose()}>
+      <label class="setting">
+        <span title="Permission requests MobiVibe answers for you">Approvals</span>
+        <select
+          value={summary()?.approvals ?? "ask"}
+          onChange={(e) => setApprovals(props.sessionId, e.currentTarget.value as ApprovalPolicy)}
+        >
+          <For each={APPROVALS}>{(a) => <option value={a.id}>{a.label}</option>}</For>
+        </select>
+      </label>
       <For each={options()}>
         {(option) => (
           <label class="setting">
