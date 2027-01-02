@@ -20,6 +20,7 @@ import type {
   PreviewShare,
   SecretInfo,
   SessionSummary,
+  SessionChange,
   TailscaleStatus,
   GitAccounts,
 } from "../../../shared/protocol.ts";
@@ -118,6 +119,8 @@ export const api = {
   revertChange: (c: Connection, sessionId: string, path: string, hunk?: number) =>
     call<Review>(c, "/api/review/revert", { sessionId, path, hunk }),
   startReview: (c: Connection, sessionId: string) => call<{ ok: boolean }>(c, "/api/review/start", { sessionId }),
+  updateSession: (c: Connection, sessionId: string, change: SessionChange) =>
+    call<SessionSummary>(c, "/api/sessions/update", { sessionId, ...change }),
   setAutoReview: (c: Connection, sessionId: string, on: boolean) =>
     call<{ ok: boolean }>(c, "/api/sessions/auto-review", { sessionId, on }),
   finishSession: (c: Connection, sessionId: string, action: FinishAction, message: string) =>

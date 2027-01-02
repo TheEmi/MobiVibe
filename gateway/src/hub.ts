@@ -43,6 +43,8 @@ import type {
   SeqEvent,
   ServerMessage,
   SessionSummary,
+  SessionNotify,
+  SessionChange,
 } from "../../shared/protocol.ts";
 
 /** Most events a session keeps in memory. Clients that fall further behind get a reset. */
@@ -116,6 +118,11 @@ class Session {
   workspace: SessionWorkspace | null;
   autoReview: boolean;
   readonly reviewOf: string | null;
+  /** The person named it: the agent's titles don't replace the name. */
+  titleSet: boolean;
+  notify: SessionNotify;
+  /** Told to the agent with every prompt. */
+  instructions: string | null;
   /** A reviewer is looking at this session's changes now. */
   reviewing = false;
   live = true;
@@ -158,6 +165,9 @@ class Session {
     this.workspace = meta.workspace ?? null;
     this.autoReview = meta.autoReview ?? false;
     this.reviewOf = meta.reviewOf ?? null;
+    this.titleSet = meta.titleSet ?? false;
+    this.notify = meta.notify ?? "all";
+    this.instructions = meta.instructions ?? null;
     this.history = history;
     this.loaded = !saved;
     this.live = !saved;
@@ -176,6 +186,9 @@ class Session {
       workspace: this.workspace,
       autoReview: this.autoReview,
       reviewOf: this.reviewOf,
+      titleSet: this.titleSet,
+      notify: this.notify,
+      instructions: this.instructions,
     };
   }
 
@@ -199,6 +212,9 @@ class Session {
       workspace: this.workspace,
       autoReview: this.autoReview,
       reviewOf: this.reviewOf,
+      titleSet: this.titleSet,
+      notify: this.notify,
+      instructions: this.instructions,
     };
   }
 
@@ -290,6 +306,13 @@ class Session {
 
   hasPrompts(): boolean {
     return this.events.some((e) => e.event.kind === "prompt");
+  }
+
+  /** The text of the first prompt, if any. */
+  firstPrompt(): string | null {
+    this.load();
+    for (const { event } of this.events) if (event.kind === "prompt") return event.text;
+    return null;
   }
 
   pushConfig(): void {
@@ -589,6 +612,9 @@ export class Hub implements HarnessEvents {
     });
     const next = this.session(summary.sessionId);
     next.title = old.title ? `${old.title.replace(/ \(continued\)$/, "")} (continued)` : null;
+    next.titleSet = old.titleSet;
+    next.notify = old.notify;
+    next.instructions = old.instructions;
     next.note =
       "[Context from MobiVibe: this continues an earlier conversation in this folder, which you can't see. " +
       `Its transcript, most recent part:\n\n${old.transcript(30_000)}\n\n— end of the earlier conversation. The user's new message follows.]`;
@@ -716,6 +742,30 @@ export class Hub implements HarnessEvents {
     return { url: pr.url, created: pr.created };
   }
 
+  /** Rename a session, choose what it notifies about, or give the agent standing instructions. */
+  updateSession(sessionId: string, change: SessionChange): SessionSummary {
+    const session = this.session(sessionId);
+    if (change.title !== undefined) {
+      const title = String(change.title).replace(/\s+/g, " ").trim().slice(0, 120);
+      session.titleSet = Boolean(title);
+      // Cleared: the first prompt's title, until the agent names it.
+      if (title) session.title = title;
+      else session.title = titleFrom(session.firstPrompt() ?? "");
+    }
+    if (change.notify !== undefined) {
+      if (!["all", "needs", "off"].includes(change.notify)) throw new Error("Notifications are all, needs or off.");
+      session.notify = change.notify;
+    }
+    if (change.instructions !== undefined) {
+      const text = String(change.instructions).trim();
+      if (text.length > 4000) throw new Error("Keep the instructions under 4000 characters.");
+      session.instructions = text || null;
+    }
+    session.save(true);
+    this.broadcastSessions();
+    return session.summary();
+  }
+
   setAutoReview(sessionId: string, on: boolean): void {
     const session = this.session(sessionId);
     session.autoReview = on;
@@ -788,7 +838,12 @@ export class Hub implements HarnessEvents {
     if (session.running) throw new Error("The agent is still working. Stop it or wait for it to finish.");
     const harness = this.harness(session.harnessId);
     const note = session.note;
-    const prompt = buildPrompt(note ? `${note}\n\n${text}` : text, attachments, session.promptCaps);
+    // Standing instructions go with every prompt, so they survive the agent compacting its context.
+    // (Starting with "[Context from MobiVibe" keeps agents' titles made from it out, as with notes.)
+    const instructions = session.instructions
+      ? `[Context from MobiVibe: the user's standing instructions for this session. Follow them in every turn:\n${session.instructions}\n— end of instructions.]`
+      : null;
+    const prompt = buildPrompt([instructions, note, text].filter(Boolean).join("\n\n"), attachments, session.promptCaps);
 
     session.running = true;
     if (!session.title && !session.hasPrompts()) session.title = titleFrom(text);
@@ -1029,7 +1084,7 @@ export class Hub implements HarnessEvents {
     // event; an agent's echo of it would show the message twice.
     if (update.sessionUpdate === "user_message_chunk" && session.running) return;
     // (A title made from our own context note says nothing about the session.)
-    if (update.sessionUpdate === "session_info_update" && update.title && !update.title.startsWith("[Context from MobiVibe")) {
+    if (update.sessionUpdate === "session_info_update" && update.title && !session.titleSet && !update.title.startsWith("[Context from MobiVibe")) {
       session.title = update.title;
       this.broadcastSessions();
     }
@@ -1172,7 +1227,9 @@ export class Hub implements HarnessEvents {
   /** Tell the person, unless a client has this session on screen right now. */
   private attention(attention: Attention): void {
     // Reviews report in their session's chat, not as notifications.
-    if (this.sessions.get(attention.sessionId)?.reviewOf) return;
+    const session = this.sessions.get(attention.sessionId);
+    if (session?.reviewOf) return;
+    if (session?.notify === "off" || (session?.notify === "needs" && attention.kind === "done")) return;
     for (const p of this.presence.values()) if (p.visible && p.sessionId === attention.sessionId) return;
     this.onAttention(attention);
   }

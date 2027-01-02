@@ -4,7 +4,7 @@ import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rm
 import { writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import type { SessionWorkspace, ApprovalPolicy, SeqEvent } from "../../shared/protocol.ts";
+import type { SessionWorkspace, ApprovalPolicy, SeqEvent, SessionNotify } from "../../shared/protocol.ts";
 
 export interface SessionMeta {
   sessionId: string;
@@ -21,6 +21,9 @@ export interface SessionMeta {
   autoReview?: boolean;
   /** A reviewer session: the session it reviews. */
   reviewOf?: string | null;
+  titleSet?: boolean;
+  notify?: SessionNotify;
+  instructions?: string | null;
 }
 
 /**

@@ -194,6 +194,8 @@ function notifyAbout(sessionId: string, events: SeqEvent[]): void {
   const name = session?.title || session?.cwd.split("/").pop() || "A session";
   for (const { seq, event } of events) {
     if (seq <= since) continue;
+    // The session's own choice: everything, only what needs you, or nothing.
+    if (session?.notify === "off" || (session?.notify === "needs" && event.kind === "turn_end")) continue;
     if (event.kind === "permission") {
       // Answer right from the notification: action ids carry the request and the option.
       const actions = event.options.slice(0, 3).map((o) => ({

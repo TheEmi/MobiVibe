@@ -35,6 +35,18 @@ export interface HarnessInfo {
  */
 export type ApprovalPolicy = "ask" | "edits" | "all";
 
+/** Which of a session's events notify: everything, only what needs you (permissions, failures), or nothing. */
+export type SessionNotify = "all" | "needs" | "off";
+
+/** What a person can change about a session (POST /api/sessions/update). */
+export interface SessionChange {
+  /** A name of their own; empty goes back to the one the agent or first prompt gives. */
+  title?: string;
+  notify?: SessionNotify;
+  /** Told to the agent with every prompt; empty for none. */
+  instructions?: string;
+}
+
 export interface SessionSummary {
   sessionId: string;
   harnessId: string;
@@ -57,6 +69,10 @@ export interface SessionSummary {
   autoReview?: boolean;
   /** Set on a reviewer session: the session whose changes it reviews. */
   reviewOf?: string | null;
+  /** The title is one the person chose: the agent's own titles don't replace it. */
+  titleSet?: boolean;
+  notify?: SessionNotify;
+  instructions?: string | null;
 }
 
 /**

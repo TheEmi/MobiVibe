@@ -6,7 +6,7 @@ import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { Socket } from "node:net";
 import { homedir } from "node:os";
-import { LOGIN_TERMINAL, type AppSettings, type FinishAction } from "../../shared/protocol.ts";
+import { LOGIN_TERMINAL, type AppSettings, type FinishAction, type SessionChange } from "../../shared/protocol.ts";
 import type { Secrets } from "./secrets.ts";
 import type { Tailscale } from "./tailscale.ts";
 import type { GitAccountsService } from "./git-accounts.ts";
@@ -194,6 +194,14 @@ export function startServer(config: Config, { hub, terminals, push, preview, voi
           const body = (await readJson(req)) as { sessionId: string };
           await hub.startReview(body.sessionId);
           return sendJson(res, 200, { ok: true });
+        }
+        case "POST /api/sessions/update": {
+          const body = (await readJson(req)) as SessionChange & { sessionId: string };
+          const change: SessionChange = {};
+          if (typeof body.title === "string") change.title = body.title;
+          if (typeof body.notify === "string") change.notify = body.notify;
+          if (typeof body.instructions === "string") change.instructions = body.instructions;
+          return sendJson(res, 200, hub.updateSession(body.sessionId, change));
         }
         case "POST /api/sessions/auto-review": {
           const body = (await readJson(req)) as { sessionId: string; on: boolean };

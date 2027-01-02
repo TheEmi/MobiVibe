@@ -279,7 +279,11 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   border-top: 1px solid var(--line); background: var(--panel);
 }
 .composer.closed { flex-direction: row; justify-content: space-between; align-items: center; color: var(--muted); }
-.composer textarea { resize: none; max-height: 220px; border-radius: 20px; padding: 10px 16px; }
+.composer textarea { resize: none; max-height: 220px; border-radius: 20px; padding: 10px 16px; overflow: hidden; }
+/* WebKit (the desktop app) sizes the placeholder wider than the box under fractional display
+   scaling, and rounding leaves a pixel over, so the box scrolls only once its text is too tall. */
+.composer textarea::placeholder { max-width: 100%; }
+.composer textarea.full { overflow-y: auto; }
 .send {
   flex: none; width: 42px; height: 42px; border-radius: 50%; border: none; padding: 0;
   display: grid; place-items: center; line-height: 0;
@@ -638,3 +642,9 @@ label.check { display: flex; align-items: center; gap: 8px; cursor: pointer; mar
 .session-meta .icon { display: inline-block; vertical-align: -1px; }
 .finish-option input[type="radio"], label.check input[type="checkbox"], .setting input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; flex: none; padding: 0; margin: 2px 0 0; accent-color: var(--accent); }
 .turn-note { padding: 6px 12px; border-top: 1px solid var(--line); }
+
+/* ---- session settings (a dialog like the app's) ---- */
+.modal.session-settings { height: auto; max-height: min(88dvh, 760px); }
+.session-settings section { gap: 10px; }
+.session-settings .setting-actions { border-top: none; padding-top: 0; gap: 8px; }
+.session-settings .session-instructions { width: 100%; resize: vertical; min-height: 96px; }

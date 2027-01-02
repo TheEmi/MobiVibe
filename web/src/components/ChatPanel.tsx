@@ -105,7 +105,10 @@ export function ChatPanel(props: { sessionId: string }) {
       setDraft("");
       for (const p of pending) if (p.preview) URL.revokeObjectURL(p.preview);
       setFiles([]);
-      if (input) input.style.height = "auto";
+      if (input) {
+        input.style.height = "auto";
+        input.classList.remove("full");
+      }
     } catch (error) {
       showError(error);
     } finally {
@@ -151,6 +154,7 @@ export function ChatPanel(props: { sessionId: string }) {
     if (input) {
       input.style.height = "auto";
       input.style.height = `${Math.min(input.scrollHeight, 220)}px`;
+      input.classList.toggle("full", input.scrollHeight > 220);
     }
   };
 
@@ -356,6 +360,7 @@ export function ChatPanel(props: { sessionId: string }) {
                 setDraft(e.currentTarget.value);
                 e.currentTarget.style.height = "auto";
                 e.currentTarget.style.height = `${Math.min(e.currentTarget.scrollHeight, 220)}px`;
+                e.currentTarget.classList.toggle("full", e.currentTarget.scrollHeight > 220);
               }}
               onPaste={(e) => {
                 const pasted = e.clipboardData?.files;
