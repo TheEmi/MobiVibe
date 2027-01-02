@@ -49,6 +49,8 @@ export function Session(props: { sessionId: string }) {
   const [previewOpened, setPreviewOpened] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [usageOpen, setUsageOpen] = createSignal(false);
+  // On phones the tabs live in a menu behind the ⋯ button, to leave the screen to the chat.
+  const [tabMenuOpen, setTabMenuOpen] = createSignal(false);
 
   createEffect(
     () => props.sessionId,
@@ -107,9 +109,41 @@ export function Session(props: { sessionId: string }) {
             aria-label="Session settings"
             onClick={() => (setSettingsOpen((o) => !o), setUsageOpen(false))}
           >
-            <Icon name="sliders" size={18} />
+            <Icon name="settings" size={18} />
           </button>
         </Show>
+        <div class="tab-more">
+          <button
+            class={["icon-btn", { on: tabMenuOpen() || tab() !== "chat" }]}
+            aria-label="More views"
+            aria-haspopup="menu"
+            aria-expanded={tabMenuOpen() ? "true" : "false"}
+            onClick={() => (setTabMenuOpen((o) => !o), setSettingsOpen(false), setUsageOpen(false))}
+          >
+            <Icon name="more" size={20} />
+          </button>
+          <Show when={tabMenuOpen()}>
+            <div class="tab-menu-bg" onClick={() => setTabMenuOpen(false)} />
+            <div class="tab-menu" role="menu" onKeyDown={(e) => e.key === "Escape" && setTabMenuOpen(false)}>
+              <For each={TABS}>
+                {(t) => (
+                  <button
+                    role="menuitemradio"
+                    aria-checked={tab() === t.id ? "true" : "false"}
+                    class={{ active: tab() === t.id }}
+                    onClick={() => (choose(t.id), setTabMenuOpen(false))}
+                  >
+                    <Icon name={t.icon} size={18} />
+                    <span>{t.label}</span>
+                    <Show when={tab() === t.id}>
+                      <Icon name="check" size={16} />
+                    </Show>
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
+        </div>
       </header>
 
       <Show when={settingsOpen()}>
@@ -251,13 +285,14 @@ function SessionSettings(props: { sessionId: string; onClose: () => void }) {
             ] as const}
           >
             {(t) => (
-              <button role="tab" aria-selected={tab() === t.id ? "true" : "false"} class={{ active: tab() === t.id }} onClick={() => setTab(t.id)}>
+              <button role="tab" aria-selected={tab() === t.id ? "true" : "false"} class={{ active: tab() === t.id }} onClick={(e) => (setTab(t.id), e.currentTarget.closest(".modal")?.querySelector(".modal-body")?.scrollTo(0, 0))}>
                 <Icon name={t.icon} size={16} /> {t.label}
               </button>
             )}
           </For>
         </div>
 
+        <div class="modal-body">
         <Show when={tab() === "agent"}>
           <section>
             <label class="setting">
@@ -427,6 +462,7 @@ function SessionSettings(props: { sessionId: string; onClose: () => void }) {
             </div>
           </section>
         </Show>
+        </div>
       </div>
     </div>
   );

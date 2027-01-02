@@ -306,7 +306,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   display: grid; place-items: end center; z-index: 30;
 }
 .modal {
-  width: 100%; max-width: 560px; max-height: 92dvh; overflow-y: auto;
+  width: 100%; max-width: 560px; max-height: 92vh; max-height: 92dvh; overflow-y: auto;
   background: var(--panel); border: 1px solid var(--line); border-radius: 18px 18px 0 0;
   padding: 14px 16px calc(16px + env(safe-area-inset-bottom));
 }
@@ -492,8 +492,14 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .login-term { height: 300px; display: flex; min-width: 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .login-term > * { min-width: 0; }
 .provider-list { max-height: 240px; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--radius); }
-.modal.settings { overflow-x: hidden; height: min(88dvh, 760px); padding-top: 0; align-content: start; }
-.modal.settings > .modal-head { position: sticky; top: 0; background: var(--panel); padding-top: 14px; z-index: 2; }
+.modal.settings { display: flex; flex-direction: column; gap: 0; overflow: hidden; padding-top: 0; padding-bottom: 0; }
+/* A fixed height, with the title and tabs fixed and only the body scrolling, so switching
+   tabs or scrolling never moves them under your finger. (vh first: older
+   Android WebViews don't know dvh and would drop the rule, sizing the sheet to each tab.) */
+.modal.settings { height: min(88vh, 760px); height: min(88dvh, 760px); }
+.modal.session-settings { height: min(88vh, 640px); height: min(88dvh, 640px); }
+.modal.settings > .modal-head { flex: none; padding-top: 14px; }
+.modal.settings > .modal-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; margin: 0 -16px; padding: 0 16px calc(16px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; }
 .settings section, .login-panel { min-width: 0; }
 .login-step { display: flex; flex-direction: column; gap: 6px; }
 .login-step .btn { align-self: flex-start; }
@@ -517,7 +523,7 @@ a.btn:not(.primary) { color: var(--text); }
 .share-url { width: 100%; font-family: var(--mono); font-size: 0.85em; }
 
 /* ---- settings tabs ---- */
-.settings-tabs { display: flex; gap: 4px; margin-top: 0; padding-top: 6px; border-bottom: 1px solid var(--line); position: sticky; top: 46px; background: var(--panel); z-index: 1; }
+.settings-tabs { flex: none; display: flex; gap: 4px; margin-top: 0; padding-top: 6px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .settings-tabs button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 10px 6px; background: none; border: none; border-bottom: 2px solid transparent; color: var(--muted); font: inherit; cursor: pointer; }
 .settings-tabs button.active { color: var(--text); border-bottom-color: var(--accent); }
 .settings .stack { display: flex; flex-direction: column; gap: 8px; }
@@ -644,7 +650,27 @@ label.check { display: flex; align-items: center; gap: 8px; cursor: pointer; mar
 .turn-note { padding: 6px 12px; border-top: 1px solid var(--line); }
 
 /* ---- session settings (a dialog like the app's) ---- */
-.modal.session-settings { height: auto; max-height: min(88dvh, 760px); }
 .session-settings section { gap: 10px; }
 .session-settings .setting-actions { border-top: none; padding-top: 0; gap: 8px; }
 .session-settings .session-instructions { width: 100%; resize: vertical; min-height: 96px; }
+
+/* ---- phones: the session's tabs in a ⋯ menu in the header ---- */
+.tab-more { position: relative; display: none; }
+.tab-menu-bg { position: fixed; inset: 0; z-index: 20; }
+.tab-menu {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 21; min-width: 190px;
+  display: flex; flex-direction: column; padding: 6px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+.tab-menu button {
+  display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 0 12px;
+  background: none; border: none; border-radius: 10px; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.tab-menu button span { flex: 1; }
+.tab-menu button:hover { background: var(--panel-2); }
+.tab-menu button.active { color: var(--accent); background: var(--panel-2); }
+@media (max-width: 599px) {
+  .tab-more { display: block; }
+  .session-screen > .tabs { display: none; }
+}

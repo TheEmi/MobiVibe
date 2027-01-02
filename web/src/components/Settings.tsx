@@ -104,12 +104,13 @@ export function Settings(props: { onClose: () => void }) {
             ] as const}
           >
             {(t) => (
-              <button role="tab" aria-selected={tab() === t.id ? "true" : "false"} class={{ active: tab() === t.id }} onClick={() => setTab(t.id)}>
+              <button role="tab" aria-selected={tab() === t.id ? "true" : "false"} class={{ active: tab() === t.id }} onClick={(e) => (setTab(t.id), e.currentTarget.closest(".modal")?.querySelector(".modal-body")?.scrollTo(0, 0))}>
                 <Icon name={t.icon} size={16} /> {t.label}
               </button>
             )}
           </For>
         </div>
+        <div class="modal-body">
 
         <Show when={tab() === "git"}>
           <SessionVersionsSetting />
@@ -214,6 +215,7 @@ export function Settings(props: { onClose: () => void }) {
           </section>
         </Show>
         </Show>
+        </div>
       </div>
     </div>
   );
